@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>qa-squad editor</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/ui/app.css">
+</head>
+<body>
+  <header>
+    <h1>qa-squad editor</h1>
+    <label class="field">
+      <span>Session</span>
+      <select id="session-select"><option value="">Loading</option></select>
+    </label>
+    <p id="status" role="status" aria-live="polite"></p>
+  </header>
+  <main id="workspace" hidden>
+    <section aria-labelledby="steps-title" class="panel">
+      <h2 id="steps-title">Steps</h2>
+      <ol id="steps" class="steps"></ol>
+    </section>
+    <section aria-label="Video" class="panel">
+      <h2>Recording</h2>
+      <video id="video" controls preload="metadata"></video>
+    </section>
+    <section id="editor" aria-label="Step editor" class="panel"></section>
+    <section aria-label="Generated test" class="panel">
+      <h2>Generated test</h2>
+      <label class="field">
+        <span>Framework</span>
+        <select id="framework">
+          <option value="playwright">Playwright</option>
+          <option value="gherkin">Gherkin</option>
+          <option value="cypress">Cypress</option>
+          <option value="selenium">Selenium</option>
+          <option value="robot">Robot Framework</option>
+        </select>
+      </label>
+      <pre id="test-code"></pre>
+    </section>
+    <section id="manual" aria-label="Manual case" class="panel"></section>
+  </main>
+  <script src="/ui/core.js"></script>
+  <script src="/ui/app.js"></script>
+</body>
+</html>
