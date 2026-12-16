@@ -5,6 +5,29 @@ All notable changes to this project will be documented here.
 ## [Unreleased]
 
 ### Added
+- Recorder local editor and manual cases (roadmap Phase 3, slice 3b; spec
+  `docs/specs/006-recorder-local-ui-and-manual-cases/`, ADR 0010):
+  - `qa-cli ui` opens an offline editor served by the daemon at `/ui` (static page, no external
+    asset, strict Content-Security-Policy): step list with video offset and console and request
+    counts, video player that seeks to the step, reorder, choose a selector among the recorded
+    alternatives, set a typed value or a Faker placeholder, insert and remove assertions, delete a
+    step and see the test the generators produce from the current steps.
+  - Every edit is one transaction (`qa_editor.py`): validated and mask-checked before and after,
+    atomic writes, `SHA256SUMS` refreshed, every file restored on any failure; `step_ref` in the
+    console, the HAR and the manual case follows a moved or deleted step; values that look like
+    secrets are refused.
+  - Authentication keeps ADR 0008: every request and reply is signed. The page signs with a key
+    derived from the daemon key for one expiry (`X-QA-UI-Expires`, 4 hours by default, 8 at most),
+    passed in the address fragment, accepted on `/v1/ui/` routes only. `qa-cli ui` verifies the daemon
+    identity before printing it. Writes need the page's own `Origin`; cross-site requests, foreign
+    origins and path tricks are refused; session text is only ever inserted as text.
+  - Manual cases: `<session>/manual_case.json` (schema `qa-squad/manual-case/1`,
+    `docs/schemas/manual-case-1.schema.json`, copy in the plugin) with steps and an expected result,
+    validated with the session and checksummed; `qa-cli suite show` marks sessions that have one.
+  - Session schema: optional step field `selector_pinned`; the generators use the first selector
+    alternative alone when it is set.
+  - Tests `tests/test_editor.py`, `tests/test_ui.py`, `tests/ui-core.test.js` and the manual
+    end-to-end checklist `tests/e2e/README.md`.
 - Recorder suites, runs and CI template (roadmap Phase 3, slice 3a; spec
   `docs/specs/005-recorder-suites-and-runs/` covers slices 3a to 3c):
   - `qa-cli suite create|add|list|show|remove` (new `qa_suite.py`): `.qa/suites/<slug>.json`

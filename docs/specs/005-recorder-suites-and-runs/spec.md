@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-16
 
-**Status**: Slice 3a implemented. Slices 3b and 3c are specified here and not started. Automated tests
+**Status**: Slice 3a implemented. Slice 3b (local UI and manual cases) is implemented on `feat/recorder-local-ui` and specified in [spec 006](../006-recorder-local-ui-and-manual-cases/spec.md). Slice 3c is specified here and not started. Automated tests
 cover suites, the run (with a fake runner and a fake `npx`), the execution manifest and the CI
 template. Running real Playwright against the demo app needs a browser and follows the manual
 checklist in [docs/recorder.md](../../recorder.md). The 0.9.0 version bump is not part of this change.
@@ -20,7 +20,7 @@ Phase 3 is delivered in three slices so that each pull request stays reviewable:
 | Slice | Content | Depends on |
 |---|---|---|
 | 3a | Suites, `qa-cli run`, `qa-cli ci-template github` | Phase 2 |
-| 3b | Local UI (`qa-cli ui`): step editor, timeline with video, manual cases | 3a for suites; daemon from Phase 2 |
+| 3b | Local UI (`qa-cli ui`): step editor, timeline with video, manual cases ([spec 006](../006-recorder-local-ui-and-manual-cases/spec.md)) | daemon from Phase 2 |
 | 3c | `qa-cli dashboard`, skills `qa-flaky-detect`, `qa-suggest-tests`, `qa-summarize-run` | 3a (executions) |
 
 ## User Scenarios & Testing *(mandatory)*
@@ -89,7 +89,7 @@ A QA engineer opens `qa-cli ui`, sees the steps of a session beside the video, r
 another recorded selector, inserts an assertion, parametrizes a value with Faker and writes a manual
 case linked to the session.
 
-**Acceptance Scenarios** (tests in slice 3b):
+**Acceptance Scenarios** (implemented in slice 3b; the refined scenarios and tests are in [spec 006](../006-recorder-local-ui-and-manual-cases/spec.md)):
 
 1. **Given** the daemon, **When** `qa-cli ui` opens `http://127.0.0.1:PORT/ui`, **Then** the page
    loads with no external resource and answers 401 or 403 under the same rules as the API.
@@ -192,7 +192,7 @@ Slice 3a:
   first. The file is written inside the project only, never through a symbolic link, never over an
   existing file without `--force`.
 
-Slice 3b (to be refined in its own plan):
+Slice 3b (refined and implemented in [spec 006](../006-recorder-local-ui-and-manual-cases/spec.md), FR-101 to FR-124; the authentication is amended by [ADR 0010](../../adr/0010-ui-session-keys.md)):
 
 - **FR-101**: `qa-cli ui` MUST serve a static, dependency-free single page at `/ui` from the daemon
   ([ADR 0006](../../adr/0006-editing-ui-served-by-daemon.md)) under the daemon's security rules.
@@ -251,5 +251,5 @@ Slice 3c (to be refined in its own plan):
 - A run against a real browser (Playwright installed, the demo app up) is covered by the manual
   checklist in [docs/recorder.md](../../recorder.md), not by automated tests.
 - The generated Playwright tests replay the recorded flow; they do not rewrite recorded absolute URLs.
-- Slices 3b and 3c, BrowserStack and a run of the generated workflow on this repository's CI against
+- Slice 3c, BrowserStack and a run of the generated workflow on this repository's CI against
   the demo app are not part of slice 3a.

@@ -91,6 +91,7 @@ sessions/<id>/
   frames/          optional, per-step screenshots named step-<N>.jpg (or .jpeg, .png, .webp)
   rrweb.json       optional, Phase 4
   report.md        optional, generated
+  manual_case.json optional, a manual test case linked to the session (spec 006)
   SHA256SUMS       required in exported ZIPs
 ```
 
@@ -118,7 +119,8 @@ project's own test directory, not into the session.
   1 `session validate` command will make this mandatory for those types.
 - **FR-006**: Steps MAY carry `video_offset_ms` (integer >= 0, or `null` when there is no video),
   `frame` (array of frame indexes from the top frame), `value`, `value_template` (Faker
-  placeholder, for example `{{faker.internet.email}}`), `masked` and `assertions[]`.
+  placeholder, for example `{{faker.internet.email}}`), `masked`, `selector_pinned` (the editor
+  pinned the first selector alternative: generators use it alone, spec 006) and `assertions[]`.
 - **FR-007**: An assertion MUST have `type` (`text`, `url`, `title`, `element_visible`,
   `network_status`), `expected`, `source` (`user`, `auto`, `ai`) and `confirmed`. Assertions with
   `source: "ai"` MUST start with `confirmed: false`.

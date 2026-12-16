@@ -6,13 +6,14 @@ bug report with evidence, a test scenario and a Playwright test. Everything stay
 the extension has no server, no analytics and no network access of its own.
 
 Phase 1 exports a ZIP; Phase 2 adds an optional local daemon, an MCP server and test generators (see
-"AI bridge" below); Phase 3 starts with suites, `qa-cli run` and a CI template (see "Suites, runs and
-CI" below). There is no editing UI yet. The plan is in
+"AI bridge" below); Phase 3 adds suites, `qa-cli run` and a CI template (see "Suites, runs and CI"
+below) and a local editor with manual cases (see "Local editor" below). The plan is in
 [the roadmap](specs/001-recorder-roadmap/roadmap.md); the extension design is in
 [spec 003](specs/003-recorder-extension/spec.md) and the file format in
 [spec 002](specs/002-session-format/spec.md); the AI bridge is specified in
 [spec 004](specs/004-recorder-ai-bridge/spec.md); suites, runs and the CI template are specified in
-[spec 005](specs/005-recorder-suites-and-runs/spec.md).
+[spec 005](specs/005-recorder-suites-and-runs/spec.md); the editor and manual cases are specified in
+[spec 006](specs/006-recorder-local-ui-and-manual-cases/spec.md).
 
 ## Install the extension ("Load unpacked")
 
@@ -309,3 +310,54 @@ generated tests added with `suite add --test`. Pin a qasquad release that includ
 4. Rename `node_modules/@playwright` and run again: exit code 3 and no new execution folder.
 5. `ci-template github --suite smoke`, commit the file on a branch and open a pull request: the job
    passes (or fails with a clear Playwright message).
+
+## Local editor
+
+`qa-cli ui` opens an editor for the recordings in `.qa/sessions`. It is a page served by the daemon
+at `http://127.0.0.1:PORT/ui`: no CDN, no font, no analytics, no build step (the scripts are in
+`plugins/qa-squad/bin/ui/`). It works offline.
+
+```bash
+$CLI ui                       # starts the daemon when needed, prints the address and opens the browser
+$CLI ui --no-open --ttl-minutes 60
+```
+
+The address ends in `#k=<key>&e=<expiry>`. The key is derived from the daemon key, lasts 4 hours by
+default (8 at most) and works on the editor only: it cannot stop the daemon or upload a session
+([ADR 0010](adr/0010-ui-session-keys.md)). Treat the address as private while it is valid; the page
+removes it from the address bar and keeps the key in memory, so a reload needs `qa-cli ui` again.
+`daemon key --rotate` ends every editor key. The command refuses to print an address when the
+process on the daemon port cannot prove it holds the daemon key.
+
+What the editor does (each save validates the whole session, refreshes `SHA256SUMS` and puts every
+file back if anything fails; a value that looks like a secret is refused):
+
+| Action | Effect on the files |
+|---|---|
+| Up / Down on a step | reorders `steps.json`; `step_ref` in `console.jsonl`, `network.har` and `manual_case.json` follow the step |
+| Use this selector | moves the alternative first and sets `selector_pinned`; the generated test uses it instead of role and name |
+| Save value / Apply placeholder | sets `value` or `value_template` (`{{faker.internet.email}}`, resolved by the generated test); masked values cannot be edited |
+| Insert assertion | adds `{source: user, confirmed: true}`; the test asserts it |
+| Delete step | removes it; references to it become `null` |
+
+The page shows, for each step, its video offset, the console lines and network requests recorded
+during it, and the test the generators produce from the current steps (any framework). With a video
+(`capture.video`), selecting a step seeks the player to the step's offset and the step at the current
+time is highlighted. A session that fails validation or mask-check is not shown.
+
+### Manual cases
+
+The "Manual case" panel writes `manual_case.json` in the session folder: a title, optional
+description, steps (action, optional expected result, optional link to a recorded step) and the
+expected result. "Draft from recording" fills the steps from the recorded ones. The file follows
+[manual-case-1.schema.json](schemas/manual-case-1.schema.json), is part of `SHA256SUMS` and is
+validated with the session. `qa-cli suite show <suite>` marks the session entries that have a case.
+Do not put passwords or tokens in a case; text that looks like a secret is refused.
+
+### Manual test checklist (Phase 3b)
+
+The step-by-step run with the Playwright MCP is in [tests/e2e/README.md](../tests/e2e/README.md).
+In short: `qa-cli ui`, open the address, reorder two steps, pin a selector, apply a Faker placeholder,
+insert an assertion, save a manual case, then `session validate <id> --require-checksums` passes and
+`session gen <id> --framework playwright` shows every change. For video, record with "Record tab
+video", import the session and check the seek and the highlight.
