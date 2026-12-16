@@ -9,8 +9,9 @@ Status: Phase 0 (foundation) is delivered. Phase 1 (recorder MVP) is delivered o
 `feat/recorder-mvp` (see [spec 003](../003-recorder-extension/spec.md)). Phase 2 (AI bridge) is
 implemented on `feat/recorder-ai-bridge` (see [spec 004](../004-recorder-ai-bridge/spec.md)). Phase 3
 is split into three slices (see [spec 005](../005-recorder-suites-and-runs/spec.md)): 3a suites, `run`
-and the CI template are implemented on `feat/recorder-suites-run`; 3b (local UI, manual cases) and 3c
-(dashboard and AI skills) are specified and not started. Phase 4 is planned and not started.
+and the CI template are implemented on `feat/recorder-suites-run`; 3b (local UI, manual cases) is
+implemented on `feat/recorder-local-ui` (see [spec 006](../006-recorder-local-ui-and-manual-cases/spec.md));
+3c (dashboard and AI skills) is specified and not started. Phase 4 is planned and not started.
 
 Note on numbering: an earlier draft of this plan numbered the specs `001-session-format`,
 `002-recorder-extension`, and so on. The final numbering is: 001 recorder roadmap, 002 session

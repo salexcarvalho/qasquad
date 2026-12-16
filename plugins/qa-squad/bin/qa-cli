@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import webbrowser
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -31,6 +32,7 @@ import qa_scope  # noqa: E402  (sibling module: story parsing, scope resolution,
 import qa_session  # noqa: E402  (sibling module: recorded sessions)
 import qa_daemon  # noqa: E402  (sibling module: local session daemon)
 import qa_codegen  # noqa: E402  (sibling module: test generators)
+import qa_manual  # noqa: E402  (sibling module: manual cases)
 import qa_suite  # noqa: E402  (sibling module: test suites)
 import qa_run  # noqa: E402  (sibling module: suite execution)
 import qa_ci  # noqa: E402  (sibling module: CI templates)
@@ -2397,6 +2399,35 @@ def daemon_key(args) -> int:
     return 0
 
 
+def ui_cmd(args) -> int:
+    """Print (and open) the address of the local editor served by the daemon; start the daemon when needed."""
+    sessions_dir = Path(args.sessions_dir).resolve() if args.sessions_dir else SESSIONS.resolve()
+    if not qa_daemon.daemon_running() and not qa_daemon.start_background(
+            Path(__file__).resolve(), sessions_dir, args.port, qa_daemon.EXTENSION_ID):
+        print("ui failed: the daemon did not start (see the daemon.log next to daemon.json)", file=sys.stderr)
+        return 2
+    if not qa_daemon.verify_daemon():
+        print("ui refused: the process on the daemon port did not prove it holds the daemon key "
+              "(is another program using the port?)", file=sys.stderr)
+        return 2
+    served = (qa_daemon.load_state() or {}).get(qa_daemon.STATE_SESSIONS_KEY)
+    if served and Path(served).resolve() != sessions_dir:
+        print(f"note: the running daemon serves {served}", file=sys.stderr)
+    minutes = max(1, min(args.ttl_minutes, qa_daemon.UI_MAX_TTL_SECONDS // 60))
+    try:
+        url = qa_daemon.ui_url(ttl=minutes * 60)
+    except ValueError as exc:
+        print(f"ui refused: {exc}", file=sys.stderr)
+        return 2
+    print(url)
+    print(f"The key in the address expires in {minutes} minutes, works on the editor only and stops working "
+          "when the daemon restarts; keep the address private and do not reopen it from the browser history.",
+          file=sys.stderr)
+    if not args.no_open and not qa_daemon.open_ui(url, webbrowser.open):
+        print("ui: no browser could be opened; paste the address above into one", file=sys.stderr)
+    return 0
+
+
 # ------------------------------------------------------------------------------ suites, run, CI
 def _suite_error(exc: Exception) -> int:
     print(f"suite: {exc}", file=sys.stderr)
@@ -2438,19 +2469,31 @@ def suite_list(args) -> int:
     return 0
 
 
+def _manual_case_of(entry: dict):
+    """The manual case summary of a session entry, or None for a test entry or a session without one."""
+    if entry["kind"] != qa_suite.KIND_SESSION:
+        return None
+    return qa_manual.summary(SESSIONS / entry["ref"])
+
+
 def suite_show(args) -> int:
     try:
         doc = qa_suite.load(ROOT, SUITES, args.slug)
     except qa_suite.SuiteError as exc:
         return _suite_error(exc)
+    cases = {entry["ref"]: _manual_case_of(entry) for entry in doc["entries"] if entry["kind"] == qa_suite.KIND_SESSION}
     if args.json:
-        print(json.dumps(doc, indent=2, ensure_ascii=False))
+        entries = [dict(e, manual_case=cases[e["ref"]]) if cases.get(e.get("ref")) else e for e in doc["entries"]]
+        out = dict(doc, entries=entries)
+        print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0
     print(f"{doc['slug']}: {doc['title']} [{','.join(doc['tags'])}]")
     for entry in doc["entries"]:
         label = entry.get("ref") or entry.get("path")
         extra = f" [{','.join(entry['tags'])}]" if entry.get("tags") else ""
-        print(f"- {entry['kind']}: {label}{extra}")
+        case = cases.get(entry.get("ref"))
+        note = f" (manual case: {case['steps']} steps)" if case else ""
+        print(f"- {entry['kind']}: {label}{extra}{note}")
     return 0
 
 
@@ -2775,6 +2818,14 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--rotate", action="store_true", help="replace the key (the extension must pair again)")
     s.add_argument("--pair", action="store_true", help="print a new single-use pairing code")
     s.set_defaults(fn=daemon_key)
+
+    q = sp.add_parser("ui", help="open the local editor served by the daemon (steps, timeline, manual cases)")
+    q.add_argument("--no-open", action="store_true", help="only print the address")
+    q.add_argument("--port", type=int, default=qa_daemon.DEFAULT_PORT, help="port when the daemon has to be started")
+    q.add_argument("--sessions-dir", help="sessions folder when the daemon has to be started (default .qa/sessions)")
+    q.add_argument("--ttl-minutes", type=int, default=qa_daemon.UI_DEFAULT_TTL_SECONDS // 60,
+                   help="minutes the address stays valid, 1 to %d (default: %%(default)s)" % (qa_daemon.UI_MAX_TTL_SECONDS // 60))
+    q.set_defaults(fn=ui_cmd)
 
     q = sp.add_parser("suite", help="named lists of recorded sessions and generated tests (.qa/suites)")
     us = q.add_subparsers(dest="suite_cmd", required=True)

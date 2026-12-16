@@ -23,6 +23,8 @@ SUITES = [
     ("suites", TESTS_DIR / "test_suite.py"),
     ("suite runs", TESTS_DIR / "test_run.py"),
     ("CI template", TESTS_DIR / "test_ci_template.py"),
+    ("session editor and manual cases", TESTS_DIR / "test_editor.py"),
+    ("local UI served by the daemon", TESTS_DIR / "test_ui.py"),
 ]
 
 
@@ -35,13 +37,12 @@ def main() -> int:
             failed.append(label)
 
     node = shutil.which("node")
-    print("\n=== npm package (node:test) ===")
+    print("\n=== npm package and local UI scripts (node:test) ===")
+    root_tests = sorted(TESTS_DIR.glob("*.test.js"))
     if node is None:
-        print("node not found; skipping npm package tests")
-    elif subprocess.run(
-        [node, "--test", str(TESTS_DIR / "npm-package.test.js")], text=True
-    ).returncode != 0:
-        failed.append("npm package")
+        print("node not found; skipping npm package and UI script tests")
+    elif subprocess.run([node, "--test", *map(str, root_tests)], text=True).returncode != 0:
+        failed.append("npm package and UI scripts")
 
     print("\n=== recorder extension (node:test) ===")
     extension_tests = sorted((ROOT / "extension" / "tests").glob("*.test.js"))

@@ -96,6 +96,10 @@ qasquad/
 │       │   ├── qa_suite.py             # test suites (.qa/suites)
 │       │   ├── qa_run.py               # run a suite with the project's Playwright, write the execution
 │       │   ├── qa_ci.py                # CI workflow template for the target project
+│       │   ├── qa_editor.py            # session edits behind the local UI (transactional)
+│       │   ├── qa_manual.py            # manual cases (manual_case.json)
+│       │   ├── qa_ui.py                # static files and session data of the local UI
+│       │   ├── ui/                     # the local editor page (no build, no external assets)
 │       │   └── qa_artifact_report.py   # evidence, failure and goal evidence report generator
 │       └── .mcp.json        # Playwright MCP (pinned 0.0.85, devtools cap for video)
 ├── extension/               # qa-squad-recorder, the Chrome MV3 session recorder (no build step)
@@ -368,6 +372,14 @@ server (`qa-sessions`) that lets agents read a session on demand (`list_sessions
 `generate_test`), always masked and paginated. `qa-cli session gen <id> --framework
 playwright|gherkin|cypress|selenium|robot` writes a test, and `/qa-squad:qa-session-audit` runs the
 specialist agents over a recording. Details: [docs/recorder.md](docs/recorder.md).
+
+### Local editor
+
+`qa-cli ui` opens an offline editor for the recordings, served by the daemon on 127.0.0.1: reorder
+steps, pick another recorded selector, set a typed value or a Faker placeholder, insert assertions,
+follow the video step by step, see the regenerated test and write manual cases (`manual_case.json`
+inside the session). It uses the same signed requests as the extension, with a key that expires and
+works on the editor only. Details: [docs/recorder.md](docs/recorder.md#local-editor).
 
 ## Project-local QA state
 
