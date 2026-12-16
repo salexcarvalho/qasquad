@@ -113,3 +113,13 @@ passed to `/qa-squad:qa-full-audit`.
 
 This is a hard architectural rule. A domain-specific rule inside a core agent would make the
 squad unusable on the next project.
+
+## Planned: session recorder
+
+qa-squad is planned to grow a browser-session recorder (Chrome extension, local daemon, MCP
+bridge). Nothing in this document changes until a phase ships. The roadmap, the session format and
+the decision records live in:
+
+- [docs/specs/001-recorder-roadmap/roadmap.md](specs/001-recorder-roadmap/roadmap.md)
+- [docs/specs/002-session-format/spec.md](specs/002-session-format/spec.md)
+- [docs/adr/](adr/README.md)

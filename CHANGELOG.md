@@ -4,6 +4,12 @@ All notable changes to this project will be documented here.
 
 ## [Unreleased]
 
+### Added
+- Recorder foundation (roadmap Phase 0): spec-kit setup, recorder roadmap and specs under
+  `docs/specs/`, architecture decision records under `docs/adr/`, JSON Schema and synthetic fixture
+  for the recorded session format `qa-squad/session/1`, a stdlib schema test, and a throwaway
+  tabCapture spike under `spikes/`. No runtime behavior changes.
+
 ## [0.7.0] - 2026-11-12
 
 ### Added

@@ -1,0 +1,37 @@
+{
+  "schema": "qa-squad/session/1",
+  "id": "sample-login",
+  "title": "Sample login and dashboard",
+  "started_at": "2026-12-15T10:00:00.000Z",
+  "ended_at": "2026-12-15T10:00:20.000Z",
+  "start_url": "https://example.com/login",
+  "user_agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/130.0.0.0 Safari/537.36",
+  "viewport": {
+    "width": 1280,
+    "height": 720
+  },
+  "recorder": {
+    "name": "qa-squad-recorder",
+    "version": "0.0.0-fixture"
+  },
+  "capture": {
+    "network": "wrapper",
+    "console": true,
+    "video": false,
+    "frames": false,
+    "rrweb": false
+  },
+  "masking": {
+    "applied": true,
+    "redactions": 5,
+    "rules": [
+      "input-password",
+      "header-authorization",
+      "header-cookie",
+      "header-set-cookie"
+    ]
+  },
+  "allowlist": [
+    "example.com"
+  ]
+}

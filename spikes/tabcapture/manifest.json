@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "qa-squad tabCapture spike",
+  "version": "0.0.1",
+  "description": "Throwaway spike: records the active tab to WebM. Not part of the product and not shipped.",
+  "minimum_chrome_version": "116",
+  "permissions": ["tabCapture", "offscreen", "activeTab", "downloads", "storage"],
+  "action": {
+    "default_title": "tabCapture spike",
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "service-worker.js"
+  }
+}
