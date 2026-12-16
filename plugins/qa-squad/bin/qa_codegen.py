@@ -93,11 +93,24 @@ def _url_of(step: dict) -> str:
     return url
 
 
+def _pinned(step: dict) -> list:
+    """The first selector alternative, alone, when the editor pinned it and it can be generated; else []."""
+    alternatives = step.get("selectors") or []
+    if step.get("selector_pinned") is not True or not alternatives:
+        return []
+    first = alternatives[0]
+    usable = isinstance(first, list) and len(first) == 1 and isinstance(first[0], str)
+    return [first] if usable and not first[0].startswith(("text/", "pierce/")) else []
+
+
 def locator_of(step: dict) -> dict:
     """The locator alternatives of a step, as plain data."""
     loc = {"role": _text_or_none(step.get("role")), "name": _text_or_none(step.get("name")),
            "testid": None, "css": None, "xpath": None}
-    for alternative in step.get("selectors") or []:
+    pinned = _pinned(step)
+    if pinned and not pinned[0][0].startswith("aria/"):
+        loc["role"] = loc["name"] = None  # a pinned CSS, test id or XPath wins over role and name
+    for alternative in pinned or step.get("selectors") or []:
         first = alternative[0] if isinstance(alternative, list) and len(alternative) == 1 else None
         if not isinstance(first, str) or first.startswith(("aria/", "text/", "pierce/")):
             continue

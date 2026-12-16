@@ -21,6 +21,7 @@ from pathlib import Path
 from urllib.parse import unquote_plus, urlsplit
 
 import qa_jsonschema
+import qa_manual
 import qa_redact
 
 SCHEMA_ID = "qa-squad/session/1"
@@ -36,7 +37,8 @@ SUMS_FILE = "SHA256SUMS"
 FRAMES_DIR = "frames"
 
 REQUIRED_FILES = (META_FILE, STEPS_FILE, HAR_FILE, CONSOLE_FILE)
-OPTIONAL_FILES = (VIDEO_FILE, "report.md", "rrweb.json", SUMS_FILE)
+MANUAL_CASE_FILE = qa_manual.MANUAL_CASE_FILE
+OPTIONAL_FILES = (VIDEO_FILE, "report.md", "rrweb.json", SUMS_FILE, MANUAL_CASE_FILE)
 FRAME_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
 FRAME_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 
@@ -301,6 +303,7 @@ def validate_session(root: Path, require_checksums: bool = False) -> list:
     steps = steps_doc["steps"]
     errors += _step_errors(steps) + _reference_errors(len(steps), console, har)
     errors += _video_errors(root, meta, steps)
+    errors += qa_manual.file_errors(root, meta["id"], len(steps))
     if require_checksums or (root / SUMS_FILE).exists():
         errors += verify_checksums(root)
     return errors
