@@ -30,6 +30,10 @@ except (json.JSONDecodeError, OSError):
 if state.get("status") != "active":
     sys.exit(0)
 
+# `qa-cli init --mode session`: recorded sessions are analysed, there is no inventory to cover.
+if state.get("mode") == "session":
+    sys.exit(0)
+
 plugin_root = Path(os.environ.get("CLAUDE_PLUGIN_ROOT", Path(__file__).resolve().parents[1])).resolve()
 cli = plugin_root / "bin" / "qa-cli"
 if not cli.exists():

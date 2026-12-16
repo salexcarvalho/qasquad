@@ -42,6 +42,7 @@ accessibility and error handling.
 /qa-squad:qa-test-scenarios
 /qa-squad:qa-test-goal
 /qa-squad:qa-generate-e2e
+/qa-squad:qa-from-recording
 /qa-squad:qa-gap-analysis
 /qa-squad:qa-coverage-matrix
 /qa-squad:qa-final-report
@@ -52,6 +53,13 @@ accessibility and error handling.
 
 Every `qa-test-*` skill, `qa-full-audit`, `qa-retest` and `qa-final-report` accept the scope
 flags `--story`, `--feature`, `--spec`, `--epic`, `--scope` and the opt-out `--no-artifact`.
+
+## Recorded sessions
+
+`/qa-squad:qa-from-recording <session id | zip | folder> [--step N]` works from a session recorded
+by the browser extension instead of a live browser. The underlying CLI commands are
+`qa-cli session import|validate|list|show|steps|mask-check|to-bug`, and `qa-cli init --mode
+session` opens a run that the Stop hook never gates on coverage. See [recorder.md](recorder.md).
 
 ## Goal-driven testing and fast mode
 

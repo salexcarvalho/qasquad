@@ -5,11 +5,12 @@ This is the installable Claude Code plugin directory.
 Visible components:
 
 - `agents/` — 20 generic QA agents
-- `skills/` — 29 QA skills
+- `skills/` — 30 QA skills
 - `hooks/` — deterministic coverage and secret-safety hooks
 - `bin/qa-cli` — project-local QA coverage ledger CLI
 - `bin/qa_artifact_report.py` — evidence, failure and goal evidence report generator (Artifact-ready HTML, A4 PDF)
 - `bin/qa_scope.py` — user stories, scope resolution and report settings
+- `bin/qa_session.py` — recorded sessions: import, validate, list, show, steps, mask-check, to-bug (with `qa_jsonschema.py` and `qa_redact.py`)
 - `.mcp.json` — Playwright MCP browser integration (`@playwright/mcp@0.0.85` with `--caps=devtools` for the video tools)
 - `.claude-plugin/plugin.json` — plugin metadata
 

@@ -55,6 +55,7 @@ background: false
 python3 scripts/validate_package.py
 python3 scripts/check_english_only.py
 python3 tests/run_tests.py
+node --test extension/tests/*.test.js   # recorder extension; run_tests.py runs it too
 ```
 
 `validate_package.py` checks structure, frontmatter, agent and skill cross-references, and

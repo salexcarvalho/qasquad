@@ -114,12 +114,20 @@ passed to `/qa-squad:qa-full-audit`.
 This is a hard architectural rule. A domain-specific rule inside a core agent would make the
 squad unusable on the next project.
 
-## Planned: session recorder
+## Session recorder
 
-qa-squad is planned to grow a browser-session recorder (Chrome extension, local daemon, MCP
-bridge). Nothing in this document changes until a phase ships. The roadmap, the session format and
-the decision records live in:
+Phase 1 of the recorder ships an MV3 extension (`extension/`) that writes a session folder in the
+format `qa-squad/session/1` (`meta.json`, `steps.json`, `network.har`, `console.jsonl`, optional
+`video.webm` and `frames/`, `SHA256SUMS`), exported as a ZIP. `qa-cli session import` validates it
+(schema, references, checksums) and stores it under `.qa/sessions/<id>/`; `session mask-check` is a
+second, independent secret scan and gates `session to-bug`, which writes the existing
+`docs/qa/bugs/` model. The `qa-from-recording` skill chains those steps and dispatches
+`qa-e2e-generator`. Sessions are evidence inputs: they do not count towards the coverage ledger,
+which is why `init --mode session` exists. The daemon, the MCP server and the other phases are
+still planned. Usage: [recorder.md](recorder.md). The roadmap, the session format, the extension
+spec and the decision records live in:
 
 - [docs/specs/001-recorder-roadmap/roadmap.md](specs/001-recorder-roadmap/roadmap.md)
 - [docs/specs/002-session-format/spec.md](specs/002-session-format/spec.md)
+- [docs/specs/003-recorder-extension/spec.md](specs/003-recorder-extension/spec.md)
 - [docs/adr/](adr/README.md)

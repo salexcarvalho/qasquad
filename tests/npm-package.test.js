@@ -42,6 +42,34 @@ test("spikes and specs are not part of the published package", () => {
   }
 });
 
+test("the recorder extension ships without its tests and with a manifest in sync", () => {
+  assert.ok(pkg.files.includes("extension/manifest.json"), "manifest must ship");
+  assert.ok(pkg.files.includes("extension/src"), "extension sources must ship");
+  assert.ok(!pkg.files.some((entry) => entry === "extension" || entry.startsWith("extension/tests")), "extension tests must not ship");
+  const manifest = readJson("extension", "manifest.json");
+  assert.equal(manifest.version, pkg.version, "extension manifest version");
+  assert.equal(manifest.manifest_version, 3);
+});
+
+test("install-extension copies the extension without tests and prints the Load unpacked path", () => {
+  const dest = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "qasquad-ext-"));
+  try {
+    const target = path.join(dest, "recorder");
+    const res = spawnSync(process.execPath, [BIN, "install-extension", "--dest", target], { encoding: "utf8" });
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(res.stdout.includes(target), "must print the destination");
+    assert.match(res.stdout, /Load unpacked/);
+    assert.ok(fs.existsSync(path.join(target, "manifest.json")));
+    assert.ok(fs.existsSync(path.join(target, "src", "background.js")));
+    assert.ok(!fs.existsSync(path.join(target, "tests")), "tests must not be copied");
+    const again = spawnSync(process.execPath, [BIN, "install-extension", `--dest=${target}`], { encoding: "utf8" });
+    assert.equal(again.status, 0, "reinstalling replaces the previous copy");
+    assert.equal(spawnSync(process.execPath, [BIN, "install-extension", "--bogus"], { encoding: "utf8" }).status, 2);
+  } finally {
+    fs.rmSync(dest, { recursive: true, force: true });
+  }
+});
+
 test("bin is executable and starts with a node shebang", () => {
   if (process.platform !== "win32") {
     fs.accessSync(BIN, fs.constants.X_OK);

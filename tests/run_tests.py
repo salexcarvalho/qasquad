@@ -16,6 +16,7 @@ SUITES = [
     ("artifact reports and scopes", TESTS_DIR / "test_artifact_report.py"),
     ("english gate behavior", TESTS_DIR / "test_english_gate.py"),
     ("session schema and fixture", TESTS_DIR / "test_session_schema.py"),
+    ("session commands", TESTS_DIR / "test_session.py"),
 ]
 
 
@@ -35,6 +36,13 @@ def main() -> int:
         [node, "--test", str(TESTS_DIR / "npm-package.test.js")], text=True
     ).returncode != 0:
         failed.append("npm package")
+
+    print("\n=== recorder extension (node:test) ===")
+    extension_tests = sorted((ROOT / "extension" / "tests").glob("*.test.js"))
+    if node is None:
+        print("node not found; skipping extension tests")
+    elif subprocess.run([node, "--test", *map(str, extension_tests)], text=True).returncode != 0:
+        failed.append("recorder extension")
 
     print("\n" + "=" * 46)
     if failed:

@@ -1,0 +1,18 @@
+body { width: 340px; margin: 12px; font: 13px system-ui, sans-serif; color: #1b1b1b; }
+h1 { font-size: 15px; margin: 0 0 10px; }
+h2 { font-size: 13px; margin: 14px 0 6px; }
+.field { display: block; margin-bottom: 8px; }
+.field span { display: block; margin-bottom: 2px; color: #444; }
+.field input[type="text"] { width: 100%; box-sizing: border-box; padding: 4px 6px; }
+.check { display: flex; gap: 6px; align-items: center; margin: 3px 0; }
+.note { color: #6a4b00; background: #fff6df; padding: 6px; border-radius: 4px; }
+button { padding: 5px 10px; margin: 2px 4px 2px 0; cursor: pointer; }
+button.primary { background: #1565c0; color: #fff; border: 0; border-radius: 4px; }
+button.danger { background: #c62828; color: #fff; border: 0; border-radius: 4px; }
+.row { margin: 6px 0; }
+.status { font-weight: 600; color: #c62828; }
+#recent { padding-left: 18px; margin: 4px 0; max-height: 120px; overflow: auto; }
+#message { color: #b71c1c; min-height: 1em; white-space: pre-wrap; }
+#sessions { list-style: none; padding: 0; margin: 0; }
+#sessions li { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 3px 0; border-bottom: 1px solid #eee; }
+#sessions .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>qa-squad recorder</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <h1 data-i18n="popupTitle">qa-squad recorder</h1>
+
+    <section id="idle">
+      <label class="field">
+        <span data-i18n="labelTitle">Title</span>
+        <input id="title" type="text" maxlength="120" />
+      </label>
+      <label class="field">
+        <span data-i18n="labelAllowlist">Allowed domains (comma separated)</span>
+        <input id="allowlist" type="text" placeholder="example.com, *.example.com" spellcheck="false" />
+      </label>
+      <label class="check"><input id="opt-video" type="checkbox" /><span data-i18n="optVideo">Record tab video (experimental)</span></label>
+      <label class="check"><input id="opt-frames" type="checkbox" /><span data-i18n="optFrames">Capture a screenshot per step</span></label>
+      <label class="check"><input id="opt-bodies" type="checkbox" /><span data-i18n="optBodies">Capture response bodies (masked)</span></label>
+      <label class="check"><input id="opt-mask-all" type="checkbox" /><span data-i18n="optMaskAll">Mask every typed value</span></label>
+      <p class="note" data-i18n="noteVideoPixels">Video and screenshots capture pixels: sensitive data on screen cannot be masked.</p>
+      <button id="start" type="button" class="primary" data-i18n="btnStart">Start recording</button>
+    </section>
+
+    <section id="live" hidden>
+      <p id="live-status" class="status"></p>
+      <p id="counters"></p>
+      <ol id="recent"></ol>
+      <div class="row">
+        <button id="assert-url" type="button" data-i18n="btnAssertUrl">Assert URL</button>
+        <button id="assert-text" type="button" data-i18n="btnAssertText">Assert selected text</button>
+        <button id="assert-element" type="button" data-i18n="btnAssertElement">Assert element</button>
+      </div>
+      <button id="stop" type="button" class="danger" data-i18n="btnStop">Stop recording</button>
+    </section>
+
+    <p id="message" role="alert"></p>
+
+    <section id="saved">
+      <h2 data-i18n="savedTitle">Saved recordings</h2>
+      <ul id="sessions"></ul>
+    </section>
+
+    <script src="lib/allowlist.js"></script>
+    <script src="lib/mask.js"></script>
+    <script src="lib/zip.js"></script>
+    <script src="lib/session.js"></script>
+    <script src="lib/store.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

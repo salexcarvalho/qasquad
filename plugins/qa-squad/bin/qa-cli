@@ -28,6 +28,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import qa_scope  # noqa: E402  (sibling module: story parsing, scope resolution, settings)
+import qa_session  # noqa: E402  (sibling module: recorded sessions)
+from qa_redact import sanitize_text  # noqa: E402  (shared secret patterns)
 
 ROOT = Path(os.environ.get("CLAUDE_PROJECT_DIR", Path.cwd())).resolve()
 QA = ROOT / ".qa"
@@ -36,6 +38,7 @@ RES = QA / "results"
 FIND = QA / "findings"
 REPORTS = QA / "reports"
 EVIDENCE = QA / "evidence"
+SESSIONS = QA / "sessions"
 STATE = QA / "run-state.json"
 CONFIG = QA / "config.json"
 DECLARED_EMPTY = QA / "declared-empty.json"
@@ -84,6 +87,10 @@ SEVERITY_ALIASES = {
 }
 SEVERITY_TO_P = {"critical": "P0", "high": "P1", "medium": "P2", "low": "P3"}
 SEVERITY_ORDER = ["critical", "high", "medium", "low"]
+
+# `init --mode session`: analysing recorded sessions. There is no inventory to cover, so the coverage
+# gate (Stop hook, `validate`, `finish`) does not apply while the run is in this mode.
+SESSION_MODE = "session"
 
 CATEGORY_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
@@ -191,14 +198,17 @@ def init(args) -> None:
         })
     if not DECLARED_EMPTY.exists():
         save(DECLARED_EMPTY, {})
+    mode = getattr(args, "mode", None) or "audit"
     if not STATE.exists() or args.force:
         save(STATE, {
             "status": "active",
+            "mode": mode,
             "started_at": now(),
             "updated_at": now(),
             "discovery_complete": False,
             "discovery_notes": "",
-            "audit_goal": args.goal or "Full generic QA audit",
+            "audit_goal": args.goal or (
+                "Recorded session analysis" if mode == SESSION_MODE else "Full generic QA audit"),
             "finished_at": None,
         })
     else:
@@ -207,8 +217,10 @@ def init(args) -> None:
         state["updated_at"] = now()
         if args.goal:
             state["audit_goal"] = args.goal
+        if getattr(args, "mode", None):
+            state["mode"] = args.mode
         save(STATE, state)
-    print(f"QA initialized at {QA}")
+    print(f"QA initialized at {QA} (mode: {mode})")
 
 
 # ------------------------------------------------------------------------------ scope
@@ -496,7 +508,7 @@ def status_data() -> dict:
         bool(state.get("discovery_complete"))
         and not blocking
         and (scan_done or not scan_required)
-    )
+    ) or state.get("mode") == SESSION_MODE
 
     findings = load_findings()
     severity_counts = {s: 0 for s in SEVERITY_ORDER}
@@ -1205,44 +1217,6 @@ def is_text_evidence(path: Path) -> bool:
     return path.suffix.lower() not in BINARY_EVIDENCE_EXTENSIONS
 
 
-_SECRET_KV_PATTERNS = [
-    re.compile(r"(authorization\s*:\s*bearer\s+)(\S+)", re.I),
-    re.compile(r"(password\s*[:=]\s*)(\S+)", re.I),
-    re.compile(r"(token\s*[:=]\s*)(\S+)", re.I),
-    re.compile(r"(cookie\s*:\s*)(.+)", re.I),
-    re.compile(r"(api[_-]?key\s*[:=]\s*)(\S+)", re.I),
-]
-_SECRET_WHOLE_PATTERNS = [
-    re.compile(r"\d{3}\.\d{3}\.\d{3}-\d{2}"),  # CPF, formatted
-    re.compile(r"(?<!\d)\d{11}(?!\d)"),  # CPF, unformatted
-]
-
-
-def sanitize_text(text: str) -> tuple[str, bool]:
-    """Redact likely secrets from evidence text before it is published.
-
-    Returns (clean_text, was_redacted). The rest of the line is kept so the
-    evidence stays readable; only the captured secret value is replaced.
-    """
-    redacted = False
-
-    def repl_kv(m: re.Match) -> str:
-        nonlocal redacted
-        redacted = True
-        return m.group(1) + "***REDACTED***"
-
-    def repl_whole(_m: re.Match) -> str:
-        nonlocal redacted
-        redacted = True
-        return "***REDACTED***"
-
-    for rx in _SECRET_KV_PATTERNS:
-        text = rx.sub(repl_kv, text)
-    for rx in _SECRET_WHOLE_PATTERNS:
-        text = rx.sub(repl_whole, text)
-    return text, redacted
-
-
 def copy_scenario_evidence(execution_id: str, dirname: str, evidence_list: list) -> tuple[list, bool]:
     """Copy one scenario's evidence files into docs/qa/evidence, sanitized.
 
@@ -1764,9 +1738,16 @@ def retest_table(history: list[dict]) -> str:
 
 def write_bug_report(bug_dir: Path, bug: dict) -> None:
     meta = scenario_metadata(bug.get("scenario_id", ""))
-    preconditions = meta.get("preconditions") or "NOT_AVAILABLE"
-    steps_text = format_numbered(meta.get("steps") or [])
-    expected = meta.get("expected") or "NOT_AVAILABLE"
+    preconditions = bug.get("preconditions") or meta.get("preconditions") or "NOT_AVAILABLE"
+    steps_text = format_numbered(bug.get("reproduction_steps") or meta.get("steps") or [])
+    expected = bug.get("expected_result") or meta.get("expected") or "NOT_AVAILABLE"
+    source = bug.get("source") or {}
+    source_lines = [
+        "## Recorded session", "",
+        f"Session: {source.get('session_id')}",
+        f"Step: {source.get('step')}",
+        f"Video: {source.get('video') or 'No video recorded.'}", "",
+    ] if source else []
 
     evidence = bug.get("evidence") or []
     evidence_lines = "\n".join(f"- {e}" for e in evidence) if evidence else "No evidence recorded."
@@ -1789,6 +1770,7 @@ def write_bug_report(bug_dir: Path, bug: dict) -> None:
         f"Execution: {bug.get('execution_id')}",
         f"Commit: {bug.get('commit')}",
         "",
+        *source_lines,
         "## Summary",
         "",
         bug.get("summary") or "NOT_AVAILABLE",
@@ -2088,6 +2070,187 @@ def final_report(args) -> int:
     return 0
 
 
+# ------------------------------------------------------------------------------ recorded sessions
+#
+# Sessions recorded by the browser extension live in `.qa/sessions/<id>/` (format
+# `qa-squad/session/1`). The logic is in `qa_session.py`; these are the CLI entry points.
+
+
+def _session_root(ref: str) -> Path:
+    try:
+        return qa_session.resolve_session(SESSIONS, ref)
+    except qa_session.SessionError as exc:
+        raise SystemExit(str(exc))
+
+
+def session_import(args) -> int:
+    try:
+        result = qa_session.import_session(
+            Path(args.source), SESSIONS, force=args.force, max_bytes=args.max_mb * 1024 * 1024)
+    except qa_session.SessionError as exc:
+        print(f"session import failed: {exc}", file=sys.stderr)
+        return 2
+    print(f"{result['status']}:{result['id']}")
+    if result["mask_findings"]:
+        print(
+            f"warning: mask-check found {result['mask_findings']} unmasked value(s) in this session; "
+            f"'session to-bug' will refuse it. Run 'qa-cli session mask-check {result['id']}'.",
+            file=sys.stderr,
+        )
+    return 0
+
+
+def session_validate(args) -> int:
+    root = _session_root(args.session)
+    errors = qa_session.validate_session(root, require_checksums=args.require_checksums)
+    if not errors:
+        print(f"session validation: PASS ({root.name})")
+        return 0
+    print(f"session validation: FAIL ({root.name})")
+    for error in errors:
+        print(f"- {error}")
+    return 2
+
+
+def session_list(args) -> int:
+    rows = qa_session.list_sessions(SESSIONS) if SESSIONS.exists() else []
+    if args.json:
+        print(json.dumps({"sessions": rows, "total": len(rows)}, indent=2, ensure_ascii=False))
+    elif rows:
+        print(qa_session.format_table(rows, ["id", "title", "started_at", "steps", "video"]))
+    else:
+        print("No sessions imported. Use 'qa-cli session import <zip|dir>'.")
+    return 0
+
+
+def _loaded_session(ref: str) -> dict:
+    root = _session_root(ref)
+    errors = qa_session.validate_session(root)
+    if errors:
+        raise SystemExit("invalid session: " + "; ".join(errors[:3]) + " (run 'session validate')")
+    return qa_session.load_session(root)
+
+
+def session_show(args) -> int:
+    summary = qa_session.show_summary(_loaded_session(args.session))
+    if args.json:
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
+        return 0
+    print(f"{summary['id']}: {summary['title']}")
+    print(f"start: {summary['start_url']} at {summary['started_at']}")
+    print(f"steps={summary['steps']} console={summary['console_entries']} requests={summary['requests']}")
+    print(f"capture: {summary['capture']} masking: {summary['masking']}")
+    for item in summary["failure_signals"]:
+        print(f"- step {item['step']}: {item['signal']}")
+    return 0
+
+
+def session_steps(args) -> int:
+    rows = qa_session.describe_steps(_loaded_session(args.session))
+    if args.json:
+        print(json.dumps({"steps": rows}, indent=2, ensure_ascii=False))
+    else:
+        print(qa_session.format_table(rows, ["step", "type", "target", "console", "requests", "failures", "offset_ms"]))
+    return 0
+
+
+def session_mask_check(args) -> int:
+    root = _session_root(args.session)
+    findings = qa_session.scan_masking(root)
+    if not findings:
+        print(f"session mask-check: PASS ({root.name})")
+        return 0
+    print(f"session mask-check: FAIL ({root.name}): {len(findings)} unmasked value(s)")
+    for f in findings:
+        print(f"- {f['file']} {f['where']}: {f['rule']}")
+    return 2
+
+
+def _write_session_evidence(bug_id: str, root: Path, index: int, console: list, entries: list) -> list:
+    """Write the sanitized evidence of one step under docs/qa/evidence/<bug_id>/."""
+    base = DOCS_EVIDENCE / bug_id
+    evidence = []
+
+    def put_text(sub: str, name: str, text: str) -> None:
+        target = base / sub / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(sanitize_text(text)[0], encoding="utf-8")
+        evidence.append(target.relative_to(ROOT).as_posix())
+
+    if console:
+        put_text("console", "console-excerpt.txt", qa_session.console_excerpt(console))
+    if entries:
+        rows = qa_session.request_rows(entries)
+        put_text("network", "network-requests.json", json.dumps(rows, indent=2, ensure_ascii=False) + "\n")
+    frame = qa_session.frame_for_step(root, index)
+    if frame is not None:
+        target = base / "screenshots" / f"step-{index}{frame.suffix.lower()}"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(frame, target)
+        evidence.append(target.relative_to(ROOT).as_posix())
+    return evidence
+
+
+def _bug_summary(session: dict, index: int, signals: list) -> str:
+    label = qa_session.step_label(session["steps"][index])
+    detail = "; ".join(signals[:3]) if signals else "no console error or failing request recorded"
+    return f"Step {index} ({label}): {detail}"
+
+
+def session_to_bug(args) -> int:
+    root = _session_root(args.session)
+    errors = qa_session.validate_session(root)
+    if errors:
+        print("session to-bug refused: the session is invalid (run 'session validate').", file=sys.stderr)
+        return 2
+    leaks = qa_session.scan_masking(root)
+    if leaks:
+        print(f"session to-bug refused: mask-check found {len(leaks)} unmasked value(s) "
+              f"(run 'session mask-check {root.name}').", file=sys.stderr)
+        return 2
+    session = qa_session.load_session(root)
+    try:
+        console, entries = qa_session.events_for_step(session, args.step)
+    except qa_session.SessionError as exc:
+        raise SystemExit(str(exc))
+    ensure_docs_dirs()
+    signals = qa_session.failure_signals(console, entries)
+    session_id = session["meta"]["id"]
+    bug_id = args.id or (
+        f"BUG-{dt.datetime.now().strftime('%Y%m%d%H%M%S')}-"
+        f"{hashlib.sha1((session_id + str(args.step) + now()).encode()).hexdigest()[:5]}"
+    )
+    step = session["steps"][args.step]
+    offset = step.get("video_offset_ms")
+    bug = {
+        "bug_id": bug_id,
+        "requirement_id": "NOT_AVAILABLE",
+        "scenario_id": f"scenario:session:{session_id}:step-{args.step}",
+        "execution_id": f"session:{session_id}",
+        "commit": git_value(["rev-parse", "HEAD"]),
+        "environment": session["meta"]["start_url"],
+        "classification": args.classification,
+        "severity": normalize_severity(args.severity) if args.severity else None,
+        "summary": args.summary or _bug_summary(session, args.step, signals),
+        "observed_fact": "; ".join(signals) if signals else "No console error or failing request recorded for this step.",
+        "technical_hypothesis": args.hypothesis,
+        "evidence": _write_session_evidence(bug_id, root, args.step, console, entries),
+        "reproduction_steps": qa_session.reproduction_lines(session["steps"], args.step),
+        "expected_result": args.expected,
+        "source": {
+            "type": "session", "session_id": session_id, "step": args.step,
+            "video_offset_ms": offset,
+            "video": (f"session {session_id}, video.webm at {offset} ms" if offset is not None else None),
+        },
+        "created_at": now(),
+        "retest_history": [],
+    }
+    save(DOCS_BUGS / bug_id / "bug.json", bug)
+    write_bug_report(DOCS_BUGS / bug_id, bug)
+    print(bug_id)
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Claude Code QA coverage state CLI")
     sp = p.add_subparsers(dest="cmd", required=True)
@@ -2095,6 +2258,8 @@ def parser() -> argparse.ArgumentParser:
     q = sp.add_parser("init", help="initialize or resume the project-local QA state")
     q.add_argument("--goal")
     q.add_argument("--force", action="store_true")
+    q.add_argument("--mode", choices=["audit", SESSION_MODE],
+                   help="'session' skips the coverage gate while recorded sessions are analysed")
     q.set_defaults(fn=init)
 
     q = sp.add_parser("inventory-add", help="add or update one inventory item")
@@ -2262,6 +2427,50 @@ def parser() -> argparse.ArgumentParser:
     q = sp.add_parser("final-report", help="aggregate every requirement's acceptance into one execution summary")
     q.add_argument("--execution", required=True)
     q.set_defaults(fn=final_report)
+
+    q = sp.add_parser("session", help="work with sessions recorded by the browser extension")
+    ss = q.add_subparsers(dest="session_cmd", required=True)
+
+    s = ss.add_parser("import", help="validate a session ZIP or folder and store it in .qa/sessions/<id>/")
+    s.add_argument("source", help="path to a qa-session-<id>.zip or to a session folder")
+    s.add_argument("--force", action="store_true", help="replace an existing session with different content")
+    s.add_argument("--max-mb", type=int, default=qa_session.DEFAULT_MAX_BYTES // (1024 * 1024),
+                   help="refuse sessions larger than this many MiB (default: %(default)s)")
+    s.set_defaults(fn=session_import)
+
+    s = ss.add_parser("validate", help="validate a session against schema qa-squad/session/1")
+    s.add_argument("session", help="session id (under .qa/sessions) or path to a session folder")
+    s.add_argument("--require-checksums", action="store_true", help="fail when SHA256SUMS is missing")
+    s.set_defaults(fn=session_validate)
+
+    s = ss.add_parser("list", help="list the imported sessions")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=session_list)
+
+    s = ss.add_parser("show", help="summarize one session, including failing steps")
+    s.add_argument("session")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=session_show)
+
+    s = ss.add_parser("steps", help="list the steps of one session with their console and network events")
+    s.add_argument("session")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=session_steps)
+
+    s = ss.add_parser("mask-check", help="rescan a session for unmasked secrets (fails when any is found)")
+    s.add_argument("session")
+    s.set_defaults(fn=session_mask_check)
+
+    s = ss.add_parser("to-bug", help="turn one step of a session into a bug under docs/qa/bugs")
+    s.add_argument("session")
+    s.add_argument("--step", type=int, required=True, help="step index (see 'session steps')")
+    s.add_argument("--classification", choices=BUG_CLASSIFICATIONS, default="UNDETERMINED")
+    s.add_argument("--severity", help="critical|high|medium|low (P0|P1|P2|P3 accepted as aliases)")
+    s.add_argument("--summary")
+    s.add_argument("--expected", help="expected result, in the reporter's words")
+    s.add_argument("--hypothesis")
+    s.add_argument("--id")
+    s.set_defaults(fn=session_to_bug)
     return p
 
 

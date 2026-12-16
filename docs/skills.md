@@ -26,6 +26,12 @@ Skills are the invocable entry points. Plugin skills are namespaced, so they are
 | `qa-generate-e2e` | Regression test generation | `qa-e2e-generator` |
 | `qa-retest` | Re-execute the scenario behind a bug and append to its retest history | `qa-scenario-tester` |
 
+## Recording skills
+
+| Skill | Purpose | Backing agent |
+|---|---|---|
+| `qa-from-recording` | Turn a session recorded by the browser extension into a bug report with console, network and step evidence, a test scenario and a Playwright test | none (main conversation; generates the test through `qa-e2e-generator`) |
+
 ## Specialist testing skills
 
 | Skill | Purpose | Backing agent |
