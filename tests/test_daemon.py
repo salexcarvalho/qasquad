@@ -539,6 +539,21 @@ def test_key_file_is_private_and_rotation_applies_at_once():
         check(qa_daemon.key_bytes("zz") == b"" and qa_daemon.key_bytes("ab" * 31) == b"", "a malformed key is no key")
 
 
+def test_rotation_is_seen_even_when_mtime_and_size_do_not_change():
+    # A coarse filesystem clock can give the rotated file the same mtime and size as the old one.
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = Path(tmp) / "qa-squad"
+        key = qa_daemon.ensure_key(cfg)
+        path = cfg / qa_daemon.STATE_FILE
+        store = qa_daemon.KeyStore(cfg)
+        check(store.get() == key, "store reads the key")
+        old = path.stat()
+        rotated = qa_daemon.ensure_key(cfg, rotate=True)
+        os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+        check(path.stat().st_mtime_ns == old.st_mtime_ns and path.stat().st_size == old.st_size, "setup: same mtime and size")
+        check(rotated != key and store.get() == rotated, "rotation must be detected with an identical mtime and size")
+
+
 def test_cli_status_and_key_never_print_the_key():
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(os.environ, QA_SQUAD_CONFIG_DIR=str(Path(tmp) / "cfg"), CLAUDE_PROJECT_DIR=tmp)

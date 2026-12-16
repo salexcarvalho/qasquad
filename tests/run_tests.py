@@ -20,6 +20,9 @@ SUITES = [
     ("daemon security and upload", TESTS_DIR / "test_daemon.py"),
     ("MCP server", TESTS_DIR / "test_mcp.py"),
     ("test generators and assertions", TESTS_DIR / "test_codegen.py"),
+    ("suites", TESTS_DIR / "test_suite.py"),
+    ("suite runs", TESTS_DIR / "test_run.py"),
+    ("CI template", TESTS_DIR / "test_ci_template.py"),
 ]
 
 

@@ -93,6 +93,9 @@ qasquad/
 │       │   ├── qa_session.py           # recorded sessions: import, validate, mask-check, to-bug
 │       │   ├── qa_jsonschema.py        # stdlib validator for the session JSON Schema
 │       │   ├── qa_redact.py            # shared secret patterns
+│       │   ├── qa_suite.py             # test suites (.qa/suites)
+│       │   ├── qa_run.py               # run a suite with the project's Playwright, write the execution
+│       │   ├── qa_ci.py                # CI workflow template for the target project
 │       │   └── qa_artifact_report.py   # evidence, failure and goal evidence report generator
 │       └── .mcp.json        # Playwright MCP (pinned 0.0.85, devtools cap for video)
 ├── extension/               # qa-squad-recorder, the Chrome MV3 session recorder (no build step)

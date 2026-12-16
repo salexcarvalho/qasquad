@@ -6,11 +6,13 @@ bug report with evidence, a test scenario and a Playwright test. Everything stay
 the extension has no server, no analytics and no network access of its own.
 
 Phase 1 exports a ZIP; Phase 2 adds an optional local daemon, an MCP server and test generators (see
-"AI bridge" below). There is no editing UI yet. The plan is in
+"AI bridge" below); Phase 3 starts with suites, `qa-cli run` and a CI template (see "Suites, runs and
+CI" below). There is no editing UI yet. The plan is in
 [the roadmap](specs/001-recorder-roadmap/roadmap.md); the extension design is in
 [spec 003](specs/003-recorder-extension/spec.md) and the file format in
 [spec 002](specs/002-session-format/spec.md); the AI bridge is specified in
-[spec 004](specs/004-recorder-ai-bridge/spec.md).
+[spec 004](specs/004-recorder-ai-bridge/spec.md); suites, runs and the CI template are specified in
+[spec 005](specs/005-recorder-suites-and-runs/spec.md).
 
 ## Install the extension ("Load unpacked")
 
@@ -243,3 +245,67 @@ resilience, data integrity, accessibility) in session-evidence mode, and `/qa-sq
    session and confirm the answer cites the step.
 7. `session gen <id> --framework playwright`, set the `QA_` variables, run the test against the demo app.
 8. If Chrome asks for local network access for the extension, allow it.
+
+## Suites, runs and CI
+
+A suite is a named list of recorded sessions and committed generated tests, stored in
+`.qa/suites/<slug>.json`.
+
+```bash
+CLI="python3 <plugin>/bin/qa-cli"
+$CLI suite create smoke --title "Smoke" --tag ci       # slug: lowercase letters, digits, hyphens
+$CLI suite add smoke sample-login                       # a session you imported
+$CLI suite add smoke --test tests/qa-recorded/login.spec.js --tag fast   # a committed Playwright test
+$CLI suite list [--tag ci] [--json]
+$CLI suite show smoke
+$CLI suite remove smoke sample-login                    # one entry; --test PATH for a test
+$CLI suite remove smoke --delete-suite                  # the whole suite
+```
+
+Paths are checked: project-relative, no `..`, no symbolic link on the way, a name like `x.spec.js`.
+
+```bash
+$CLI run smoke [--tag fast] [--base-url http://127.0.0.1:3000] [--video on|off|retain-on-failure] \
+               [--trace on|off|retain-on-failure] [--retries 0] [--workers 1] [--timeout 1800]
+```
+
+`run` generates a Playwright test for every session of the suite, then runs everything once with the
+Playwright Test that your project already has (`npx --no-install playwright test`). It installs
+nothing: without `npx`, or without `@playwright/test` in the project, it stops with exit code 3 and
+says what to install (`npm i -D @playwright/test`, `npx playwright install chromium`). Set the `QA_<FIELD>`
+variables that the generated tests list in their header (masked values are never written). Exit
+codes: 0 every item passed, 1 some item failed or was blocked, 2 usage or suite error, 3 runner
+unavailable. `QA_BASE_URL` is the default of `--base-url`.
+
+The result is a new folder `docs/qa/executions/<id>/`: `execution.json`, `manifest.json` (schema
+`qa-squad/manifest/1`, read by `qa_artifact_report.py`), `scenarios/<item>/result.json`, `tests/` (what
+ran), `runner/` (configuration and Playwright JSON report) and `artifacts/` (video, trace, screenshots).
+A failed test becomes a `FAIL` item plus a Finding with the cleaned failure message and the evidence
+paths. The `.qa/` coverage ledger is not changed ([ADR 0009](adr/0009-run-uses-the-projects-playwright.md)).
+Video and trace are binary and are not sanitized: review them before publishing `docs/qa/`, or use
+`--video off --trace off`.
+
+```bash
+$CLI ci-template github --suite smoke      # writes .github/workflows/qa-squad-e2e.yml
+$CLI ci-template github --out - --qasquad-version 0.9.0
+```
+
+The workflow runs on `pull_request` and manually, with `contents: read`, actions pinned to a commit
+and no secret value. It installs your dependencies, the pinned `@salexcarvalho/qasquad` (no install
+scripts) and the Playwright browser, runs the suite with `--trace off --video off` and uploads `docs/qa/executions/` (kept 7 days). Traces and videos record typed values, including secrets, so keep them off in CI: turning them on exposes those values in the downloadable artifact. Set the
+repository variable `QA_BASE_URL` and map each `QA_<FIELD>` secret in the `env:` block (a commented
+example is there). The repository must contain `.qa/suites/` and the sessions, or, smaller, the
+generated tests added with `suite add --test`. Pin a qasquad release that includes `run`.
+
+### Manual test checklist (Phase 3a)
+
+1. In a project with `@playwright/test` installed and the demo app running
+   (`python3 examples/recorder-demo/server.py`), import the sample session or record one, then
+   `suite create smoke` and `suite add smoke <id>`.
+2. `run smoke` with the `QA_` variables set: exit code 0, `docs/qa/executions/<id>/manifest.json`
+   exists and `artifacts/` holds a video when you pass `--video on`.
+3. Break the app (or change an expected text) and run again: exit code 1, a `FAIL` item, a Finding and a
+   video and trace for the failure.
+4. Rename `node_modules/@playwright` and run again: exit code 3 and no new execution folder.
+5. `ci-template github --suite smoke`, commit the file on a branch and open a pull request: the job
+   passes (or fails with a clear Playwright message).

@@ -190,7 +190,9 @@ class KeyStore:
             info = path.stat()
         except OSError:
             return ""
-        stamp = (info.st_mtime_ns, info.st_size)
+        # mtime alone can be coarse (a rotation inside one clock tick keeps the same size and mtime), so the
+        # inode and ctime are part of the stamp: every rotation replaces the file atomically (new inode).
+        stamp = (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
         with self._lock:
             if stamp != self._stamp:
                 state = read_private_json(path) or {}

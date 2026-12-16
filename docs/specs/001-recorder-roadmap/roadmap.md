@@ -6,8 +6,11 @@ Playwright MCP). Companion documents: [spec.md](spec.md), [threat-model.md](thre
 ([002](../002-session-format/spec.md)) and the ADRs in [docs/adr](../../adr/).
 
 Status: Phase 0 (foundation) is delivered. Phase 1 (recorder MVP) is delivered on branch
-`feat/recorder-mvp` (see [spec 003](../003-recorder-extension/spec.md)). Phases 2 to 4 are planned
-and not started.
+`feat/recorder-mvp` (see [spec 003](../003-recorder-extension/spec.md)). Phase 2 (AI bridge) is
+implemented on `feat/recorder-ai-bridge` (see [spec 004](../004-recorder-ai-bridge/spec.md)). Phase 3
+is split into three slices (see [spec 005](../005-recorder-suites-and-runs/spec.md)): 3a suites, `run`
+and the CI template are implemented on `feat/recorder-suites-run`; 3b (local UI, manual cases) and 3c
+(dashboard and AI skills) are specified and not started. Phase 4 is planned and not started.
 
 Note on numbering: an earlier draft of this plan numbered the specs `001-session-format`,
 `002-recorder-extension`, and so on. The final numbering is: 001 recorder roadmap, 002 session
