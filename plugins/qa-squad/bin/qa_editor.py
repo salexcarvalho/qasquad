@@ -1,9 +1,11 @@
 """Editing a stored session: the operations behind the local UI (spec 006).
 
 Only the Python standard library is used. Every edit is one transaction on the session folder:
-the files it touches are saved first, the change is written atomically, `SHA256SUMS` is refreshed,
-the whole session is validated and mask-checked again, and any failure puts every file back exactly
-as it was. A step that moves or disappears keeps `step_ref` in `console.jsonl`, `network.har` and
+the files it touches are saved first (in a journal next to the session folder), the change is
+written atomically and durably (fsync of each file and of the folder), `SHA256SUMS` is refreshed, the
+whole session is validated and mask-checked again, and any failure puts every file back exactly as it
+was. A crash in the middle leaves the journal behind; `recover` (on the next edit and at daemon
+start) rolls the session back and removes stale `.<name>.<hex>.tmp` files. A step that moves or disappears keeps `step_ref` in `console.jsonl`, `network.har` and
 `manual_case.json` pointing at the same step (or at nothing).
 
 Operations (`{"op": ..., ...}`): `move`, `delete`, `select_selector`, `set_value`,
@@ -15,7 +17,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
+import shutil
 from pathlib import Path
 
 import qa_codegen
@@ -27,6 +31,12 @@ CONSOLE = qa_session.CONSOLE_FILE
 HAR = qa_session.HAR_FILE
 SUMS = qa_session.SUMS_FILE
 MANUAL = qa_manual.MANUAL_CASE_FILE
+
+JOURNAL_PREFIX = ".edit-"
+JOURNAL_FILE = "journal.json"
+COPY_RE = re.compile(r"^[0-9]{1,3}\.bak$")
+TEMP_RE = re.compile(r"^\.[A-Za-z0-9._-]+\.[0-9a-f]{8}\.tmp$")
+MANAGED = frozenset({STEPS, CONSOLE, HAR, SUMS, MANUAL})
 
 MAX_STEPS = 5000
 MAX_ASSERTIONS = 20
@@ -46,38 +56,165 @@ class EditError(qa_session.SessionError):
 
 
 # ------------------------------------------------------------------------------ files
+def _fsync_folder(path: Path) -> None:
+    """Make a rename or a removal inside `path` durable (a no-op where folders cannot be opened)."""
+    if os.name == "nt":
+        return
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _fsync_file(path: Path) -> None:
+    with open(path, "r+b") as handle:
+        os.fsync(handle.fileno())
+
+
+def _durable_write(path: Path, data: bytes) -> None:
+    """Write `data` to `path` atomically and durably: temporary file, fsync, rename, fsync of the folder."""
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    try:
+        with open(tmp, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    _fsync_folder(path.parent)
+
+
+def journal_dir(root: Path) -> Path:
+    """Where the edit journal of a session lives: next to the session folder, never inside it."""
+    return root.parent / f"{JOURNAL_PREFIX}{root.name}"
+
+
 class Backup:
-    """Writes files of one session folder atomically and can put every one of them back."""
+    """Writes files of one session folder atomically and can put every one of them back.
+
+    Before a file is first touched its original bytes are saved in the edit journal (a copy per
+    file, then `journal.json` naming them, each made durable). A crash at any point therefore leaves
+    enough on disk for `recover` to put the session back exactly as it was.
+    """
 
     def __init__(self, root: Path):
         self.root = Path(root)
         self.saved: dict = {}
+        self.journal = journal_dir(self.root)
+        self.listed: dict = {}
 
     def keep(self, name: str) -> None:
-        if name not in self.saved:
-            path = self.root / name
-            self.saved[name] = path.read_bytes() if path.is_file() else None
+        if name in self.saved:
+            return
+        path = self.root / name
+        data = path.read_bytes() if path.is_file() else None
+        self._journal(name, data)
+        self.saved[name] = data
+
+    def _journal(self, name: str, data) -> None:
+        if not self.listed:
+            self.journal.mkdir(mode=0o700, exist_ok=True)
+            _fsync_folder(self.journal.parent)
+        copy = None
+        if data is not None:
+            copy = f"{len(self.listed)}.bak"
+            _durable_write(self.journal / copy, data)
+        self.listed[name] = copy
+        _durable_write(self.journal / JOURNAL_FILE, _dump({"files": self.listed}, compact=True))
 
     def write(self, name: str, data: bytes) -> None:
         self.keep(name)
-        self._put(name, data)
+        _durable_write(self.root / name, data)
 
     def remove(self, name: str) -> None:
         self.keep(name)
         (self.root / name).unlink(missing_ok=True)
-
-    def _put(self, name: str, data: bytes) -> None:
-        path = self.root / name
-        tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
-        tmp.write_bytes(data)
-        os.replace(tmp, path)
+        _fsync_folder(self.root)
 
     def restore(self) -> None:
         for name, data in self.saved.items():
             if data is None:
                 (self.root / name).unlink(missing_ok=True)
             else:
-                self._put(name, data)
+                _durable_write(self.root / name, data)
+        _fsync_folder(self.root)
+        self.commit()
+
+    def commit(self) -> None:
+        """The edit is over (kept or rolled back): the journal is no longer needed."""
+        _discard_journal(self.journal)
+
+
+def _discard_journal(journal: Path) -> None:
+    if journal.is_symlink() or journal.is_file():
+        journal.unlink(missing_ok=True)
+    elif journal.is_dir():
+        shutil.rmtree(journal)
+    if journal.parent.is_dir():
+        _fsync_folder(journal.parent)
+
+
+def _read_journal(journal: Path) -> dict:
+    """The files an interrupted edit had saved: {name: backup copy or None}, only names this module manages."""
+    try:
+        doc = json.loads((journal / JOURNAL_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}  # the crash came before the first file was touched
+    files = doc.get("files") if isinstance(doc, dict) else None
+    if not isinstance(files, dict):
+        return {}
+    return {name: copy for name, copy in files.items()
+            if name in MANAGED and (copy is None or (isinstance(copy, str) and COPY_RE.match(copy)))}
+
+
+def _stale_temporaries(root: Path) -> list:
+    return [p for p in root.glob(".*.tmp") if TEMP_RE.match(p.name) and p.is_file() and not p.is_symlink()]
+
+
+def recover(root: Path) -> bool:
+    """Finish what a crash interrupted in one session folder; True when anything was put right.
+
+    An unfinished edit is rolled back from its journal (an edit is only acknowledged after the
+    journal is discarded, so the caller never saw it succeed), and temporary files left behind are
+    removed. Call it while no edit runs on `root` (the daemon holds its session lock).
+    """
+    root = Path(root)
+    journal, changed = journal_dir(root), False
+    if root.is_dir() and (journal.is_dir() or journal.is_symlink()):
+        for name, copy in _read_journal(journal).items():
+            if copy is None:
+                (root / name).unlink(missing_ok=True)
+            else:
+                _durable_write(root / name, (journal / copy).read_bytes())
+        _fsync_folder(root)
+        _discard_journal(journal)
+        changed = True
+    for stale in _stale_temporaries(root) if root.is_dir() else []:
+        stale.unlink(missing_ok=True)
+        changed = True
+    return changed
+
+
+def recover_all(sessions_dir: Path) -> list:
+    """Run `recover` over every stored session (at daemon start); returns the ids that were put right."""
+    sessions_dir, fixed = Path(sessions_dir), []
+    if not sessions_dir.is_dir():
+        return fixed
+    for entry in sorted(sessions_dir.iterdir()):
+        if entry.name.startswith(JOURNAL_PREFIX):
+            root = sessions_dir / entry.name[len(JOURNAL_PREFIX):]
+        elif qa_session.ID_RE.fullmatch(entry.name) and entry.is_dir() and not entry.is_symlink():
+            root = entry
+        else:
+            continue
+        if not root.is_symlink() and recover(root):
+            fixed.append(root.name)
+        elif entry.name.startswith(JOURNAL_PREFIX) and not root.is_dir():
+            _discard_journal(entry)  # the session itself is gone
+    return fixed
 
 
 def _dump(value, compact: bool = False) -> bytes:
@@ -87,9 +224,10 @@ def _dump(value, compact: bool = False) -> bytes:
 
 
 def _ready(root: Path) -> None:
-    """Refuse to edit a session that is not valid and clean to begin with."""
+    """Refuse to edit a session that is not valid and clean to begin with (after finishing an interrupted edit)."""
     if root.is_symlink() or not root.is_dir():
         raise EditError("session not found")
+    recover(root)
     errors = qa_session.validate_session(root)
     if errors:
         raise qa_session.SessionError("the session is invalid: " + "; ".join(errors[:3]))
@@ -101,6 +239,7 @@ def _finish(root: Path, backup: Backup, leaks_before: int) -> None:
         if (root / SUMS).exists():
             backup.keep(SUMS)
             qa_session.write_checksums(root)
+            _fsync_file(root / SUMS)
         errors = qa_session.validate_session(root)
         if errors:
             raise qa_session.SessionError("the change makes the session invalid: " + "; ".join(errors[:3]))
@@ -122,6 +261,7 @@ def _transaction(root: Path, change) -> None:
         backup.restore()
         raise
     _finish(root, backup, leaks_before)
+    backup.commit()
 
 
 # ------------------------------------------------------------------------------ argument checks

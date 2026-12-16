@@ -13,13 +13,17 @@ All notable changes to this project will be documented here.
     alternatives, set a typed value or a Faker placeholder, insert and remove assertions, delete a
     step and see the test the generators produce from the current steps.
   - Every edit is one transaction (`qa_editor.py`): validated and mask-checked before and after,
-    atomic writes, `SHA256SUMS` refreshed, every file restored on any failure; `step_ref` in the
+    atomic and durable writes (fsync of files and folder), an edit journal that the next edit and the
+    next daemon start use to roll back an edit a crash interrupted (stale temporary files are
+    removed), `SHA256SUMS` refreshed, every file restored on any failure; `step_ref` in the
     console, the HAR and the manual case follows a moved or deleted step; values that look like
     secrets are refused.
   - Authentication keeps ADR 0008: every request and reply is signed. The page signs with a key
-    derived from the daemon key for one expiry (`X-QA-UI-Expires`, 4 hours by default, 8 at most),
-    passed in the address fragment, accepted on `/v1/ui/` routes only. `qa-cli ui` verifies the daemon
-    identity before printing it. Writes need the page's own `Origin`; cross-site requests, foreign
+    derived from the daemon key, one expiry (`X-QA-UI-Expires`, 1 hour by default, 8 at most) and a
+    per-run salt kept in the daemon's memory (a restart or `daemon key --rotate` revokes every key),
+    passed in the address fragment, accepted on `/v1/ui/` routes only. `qa-cli ui` gets the key from
+    the daemon with a signed request and verifies the reply before printing it; the browser is started
+    with a private, self-deleting redirect page, so the key never appears in a command line. Writes need the page's own `Origin`; cross-site requests, foreign
     origins and path tricks are refused; session text is only ever inserted as text.
   - Manual cases: `<session>/manual_case.json` (schema `qa-squad/manual-case/1`,
     `docs/schemas/manual-case-1.schema.json`, copy in the plugin) with steps and an expected result,

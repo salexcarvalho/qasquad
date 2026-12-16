@@ -25,6 +25,7 @@ Upload protocol (all JSON replies, `Cache-Control: no-store`):
     POST /v1/sessions/<id>/finish              validates, mask-checks and stores the session
     DELETE /v1/sessions/<id>/upload            discards an open upload
     POST /v1/shutdown                          stops the daemon
+    POST /v1/ui-key                            {"expires": N} -> {"key", "expires"} (daemon key only; UI key for this run)
 
 Local UI (spec 006, ADR 0010). `GET /ui` and its three static assets are public (they hold no data,
 only the page); everything under `/v1/ui/` is signed exactly like the routes above, either with the
@@ -46,6 +47,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import html
 import http.client
 import json
 import os
@@ -125,7 +127,17 @@ EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 # Local UI (ADR 0010): a key derived from the daemon key for one expiry time, valid on UI routes only.
 UI_EXPIRES_HEADER = "X-QA-UI-Expires"
 UI_KEY_LABEL = "qa-squad-ui-key-v1"
-UI_DEFAULT_TTL_SECONDS = 4 * 3600
+UI_DEFAULT_TTL_SECONDS = 3600
+UI_KEY_PATH = "/v1/ui-key"
+UI_OPEN_DIR = "ui-open"
+UI_OPEN_LINGER_SECONDS = 30
+UI_OPEN_STALE_SECONDS = 300
+OPEN_PAGE_CLEANER = (
+    "import os, sys, time\n"
+    "time.sleep(float(sys.argv[2]))\n"
+    "if os.path.exists(sys.argv[1]):\n"
+    "    os.unlink(sys.argv[1])\n"
+)
 UI_MAX_TTL_SECONDS = 8 * 3600
 UI_ROUTE_PREFIX = "ui_"
 UI_WRITE_METHODS = frozenset({"POST", "PUT", "DELETE"})
@@ -257,9 +269,13 @@ def response_signature(key: bytes, nonce: str, status: int, digest: str) -> str:
     return _mac(key, RESPONSE_LABEL, nonce, status, digest)
 
 
-def derive_ui_key(key: bytes, expires: int) -> bytes:
-    """The key the local UI signs with: tied to one expiry time, useless without the daemon key (ADR 0010)."""
-    return hmac.new(key, f"{UI_KEY_LABEL}\n{int(expires)}".encode("utf-8"), hashlib.sha256).digest()
+def derive_ui_key(key: bytes, expires: int, salt: bytes) -> bytes:
+    """The key the local UI signs with: tied to one expiry time and to the salt of one daemon run.
+
+    The salt lives in the daemon's memory only, so a restarted daemon refuses every key it issued before
+    and the key cannot be computed from the daemon key alone (ADR 0010).
+    """
+    return hmac.new(key, f"{UI_KEY_LABEL}\n{int(expires)}\n{salt.hex()}".encode("utf-8"), hashlib.sha256).digest()
 
 
 def sign_headers(key: bytes, method: str, target: str, body: bytes = b"", now: float = None) -> dict:
@@ -465,6 +481,7 @@ ROUTES = (
     ("POST", ("v1", "sessions", "{id}", "finish"), "finish"),
     ("DELETE", ("v1", "sessions", "{id}", "upload"), "abort"),
     ("POST", ("v1", "shutdown"), "shutdown"),
+    ("POST", ("v1", "ui-key"), "issue_ui_key"),
     ("GET", ("ui",), "ui_page"),
     ("GET", ("ui", "*"), "ui_asset"),
     ("GET", ("v1", "ui", "sessions"), "ui_sessions"),
@@ -537,6 +554,7 @@ class DaemonContext:
         self.uploads = Uploads(self.sessions_dir, max_upload_bytes)
         self.max_upload_bytes = max_upload_bytes
         self.session_lock = threading.Lock()  # one writer at a time: uploads, edits and manual cases
+        self.ui_salt = secrets.token_bytes(KEY_BYTES)  # per run, memory only: a restart revokes every UI key
         self.logger = logger or (lambda _line: None)
         self.port = 0
         self.stop = lambda: None
@@ -655,7 +673,7 @@ class Handler(BaseHTTPRequestHandler):
         expires, now = int(found[0]), time.time()
         if expires < now or expires - now > UI_MAX_TTL_SECONDS:
             raise HttpError(401, "the UI session expired; run 'qa-cli ui' again", CHALLENGE)
-        return derive_ui_key(key, expires), True
+        return derive_ui_key(key, expires, self.ctx.ui_salt), True
 
     def _authorize(self):
         """Verify the HMAC signature, then the time window and the nonce; remember them for the reply."""
@@ -866,6 +884,15 @@ class Handler(BaseHTTPRequestHandler):
         self.ctx.uploads.discard(self._session_id(params))
         self._reply(200, {"status": "discarded"})
 
+    def route_issue_ui_key(self, _params):
+        """Hand a signed caller (the daemon key, never a UI key) the key for one expiry of this run."""
+        body = self._json_body(MAX_JSON_BYTES)
+        expires, now = body.get("expires"), time.time()
+        if isinstance(expires, bool) or not isinstance(expires, int) or not now < expires <= now + UI_MAX_TTL_SECONDS:
+            raise HttpError(400, "expires must be a time within the next 8 hours")
+        key = key_bytes(self.ctx.key_provider())
+        self._reply(200, {"key": derive_ui_key(key, expires, self.ctx.ui_salt).hex(), "expires": expires})
+
     def route_shutdown(self, _params):
         self._reply(202, {"status": "stopping"})
         threading.Thread(target=self.ctx.stop, daemon=True).start()
@@ -949,20 +976,23 @@ class Handler(BaseHTTPRequestHandler):
         body = self._json_body()
         with self.ctx.session_lock:
             self._ui_call(lambda: qa_editor.edit(root, body))
-            self._reply(200, self._ui_call(lambda: qa_ui.session_detail(root)))
+            detail = self._ui_call(lambda: qa_ui.session_detail(root))
+        self._reply(200, detail)
 
     def route_ui_manual_put(self, params):
         root = self._ui_root(params)
         body = self._json_body(qa_manual.MAX_BYTES)
         with self.ctx.session_lock:
             self._ui_call(lambda: qa_editor.save_manual_case(root, body))
-            self._reply(200, self._ui_call(lambda: qa_ui.session_detail(root)))
+            detail = self._ui_call(lambda: qa_ui.session_detail(root))
+        self._reply(200, detail)
 
     def route_ui_manual_delete(self, params):
         root = self._ui_root(params)
         with self.ctx.session_lock:
             self._ui_call(lambda: qa_editor.delete_manual_case(root))
-            self._reply(200, self._ui_call(lambda: qa_ui.session_detail(root)))
+            detail = self._ui_call(lambda: qa_ui.session_detail(root))
+        self._reply(200, detail)
 
 
 # ------------------------------------------------------------------------------ server
@@ -998,6 +1028,11 @@ def make_server(sessions_dir: Path, port: int = DEFAULT_PORT, host: str = LOOPBA
     if not EXTENSION_ID_RE.match(extension_id):
         raise ValueError("invalid extension id")
     ensure_key(cfg)
+    try:
+        for session_id in qa_editor.recover_all(sessions_dir):
+            (logger or (lambda _line: None))(f"recovered session {session_id} after an interrupted edit")
+    except (OSError, qa_session.SessionError) as exc:
+        (logger or (lambda _line: None))(f"session recovery failed: {exc}")
     ctx = DaemonContext(
         sessions_dir, KeyStore(cfg).get, {origin_for(extension_id)},
         pairing=PairingStore(cfg), logger=logger)
@@ -1098,15 +1133,94 @@ def verify_daemon(cfg: Path = None, timeout: float = 3.0) -> bool:
     return reply.status == 200 and hmac.compare_digest(signature.encode("ascii", "replace"), expected.encode("ascii"))
 
 
+def _signed_exchange(state: dict, method: str, target: str, payload: dict, timeout: float = 5.0) -> dict:
+    """One signed request with the daemon key; the reply must be signed back, else the peer is not the daemon."""
+    key, body = key_bytes(state.get(KEY_FIELD)), json.dumps(payload).encode("utf-8")
+    headers = {**sign_headers(key, method, target, body), LENGTH_HEADER: str(len(body))}
+    try:
+        conn = http.client.HTTPConnection(LOOPBACK_HOST, int(state["port"]), timeout=timeout)
+        conn.request(method, target, body=body, headers=headers)
+        reply = conn.getresponse()
+        raw = reply.read(MAX_JSON_BYTES)
+        signature = reply.getheader(RESPONSE_SIGNATURE_HEADER) or ""
+        conn.close()
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise ValueError(f"the daemon did not answer: {exc}") from exc
+    expected = response_signature(key, headers[NONCE_HEADER], reply.status, sha256_hex(raw))
+    if not hmac.compare_digest(signature.encode("ascii", "replace"), expected.encode("ascii")):
+        raise ValueError("the process on the daemon port did not prove it holds the daemon key")
+    if reply.status != 200:
+        raise ValueError(f"the daemon refused the request ({reply.status})")
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ValueError("the daemon sent an unreadable reply") from exc
+    if not isinstance(value, dict):
+        raise ValueError("the daemon sent an unreadable reply")
+    return value
+
+
 def ui_url(cfg: Path = None, ttl: int = UI_DEFAULT_TTL_SECONDS, now: float = None) -> str:
-    """The address of the local UI. The fragment (never sent to a server) carries a key that expires."""
+    """The address of the local UI. The fragment (never sent to a server) carries a key that expires.
+
+    The key is asked of the running daemon with a signed request, and the reply has to be signed back:
+    a process squatting on the port can neither answer nor learn a key (ADR 0010). Raises ValueError.
+    """
     state = load_state(cfg) or {}
-    key = key_bytes(state.get(KEY_FIELD))
-    if not (state.get("port") and key):
+    if not (state.get("port") and key_bytes(state.get(KEY_FIELD))):
         raise ValueError("the daemon has no key or port yet; run 'qa-cli daemon start'")
     ttl = max(60, min(int(ttl), UI_MAX_TTL_SECONDS))
     expires = int((time.time() if now is None else now) + ttl)
-    return f"http://{LOOPBACK_HOST}:{int(state['port'])}/ui#k={derive_ui_key(key, expires).hex()}&e={expires}"
+    issued = _signed_exchange(state, "POST", UI_KEY_PATH, {"expires": expires})
+    key = issued.get("key")
+    if issued.get("expires") != expires or not (isinstance(key, str) and HEX_DIGEST_RE.match(key)):
+        raise ValueError("the daemon sent an unusable key")
+    return f"http://{LOOPBACK_HOST}:{int(state['port'])}/ui#k={key}&e={expires}"
+
+
+def sweep_open_pages(folder: Path, max_age: float = UI_OPEN_STALE_SECONDS, now: float = None) -> None:
+    """Remove redirect pages a previous run left behind (a killed command, a suspended machine)."""
+    now = time.time() if now is None else now
+    for page in folder.glob("*.html"):
+        if page.is_file() and not page.is_symlink() and now - page.stat().st_mtime > max_age:
+            page.unlink(missing_ok=True)
+
+
+def write_open_page(url: str, cfg: Path = None) -> Path:
+    """A private (0600, in a 0700 folder) HTML page that only redirects to `url`.
+
+    The browser is started with the path of this page, so the key in `url` never appears in the
+    command line (visible to every local user through `ps`).
+    """
+    folder = (cfg or config_dir()) / UI_OPEN_DIR
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if os.name == "posix":
+        os.chmod(folder, 0o700)
+    sweep_open_pages(folder)
+    page = folder / f"open-{secrets.token_hex(8)}.html"
+    target = html.escape(url, quote=True)
+    text = ('<!doctype html><meta charset="utf-8"><title>QA Squad</title>'
+            f'<meta http-equiv="refresh" content="0;url={target}"><a href="{target}">Continue to the editor</a>\n')
+    fd = os.open(page, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    return page
+
+
+def open_ui(url: str, opener, cfg: Path = None, linger: float = UI_OPEN_LINGER_SECONDS) -> bool:
+    """Open `url` through a throwaway redirect page; the page deletes itself after `linger` seconds.
+
+    `opener` is `webbrowser.open`-like. Only the page path reaches the opener, and so the command line.
+    """
+    page = write_open_page(url, cfg)
+    try:
+        subprocess.Popen([sys.executable, "-I", "-c", OPEN_PAGE_CLEANER, str(page), str(linger)],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        return bool(opener(page.as_uri()))
+    except Exception:
+        page.unlink(missing_ok=True)
+        raise
 
 
 def request_stop(cfg: Path = None, wait: float = 5.0) -> bool:

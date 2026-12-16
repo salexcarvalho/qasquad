@@ -7,6 +7,7 @@ page itself is exercised in a real browser by hand (see tests/e2e/README.md) and
 """
 from __future__ import annotations
 
+import html
 import http.client
 import http.server
 import json
@@ -26,6 +27,7 @@ UI_DIR = BIN / "ui"
 sys.path.insert(0, str(BIN))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import qa_daemon  # noqa: E402
+import qa_editor  # noqa: E402
 import qa_session  # noqa: E402
 import test_daemon as td  # noqa: E402  (in-process daemon helpers)
 import test_session as ts  # noqa: E402  (fixture helpers)
@@ -47,7 +49,7 @@ def own_origin(d):
 def ui_headers(d, method, path, body=b"", ttl=3600, key=KEY, expires=None, signed_expires=None):
     """Headers of a request signed with a UI key derived for `signed_expires` (default: the header's value)."""
     expires = int(time.time()) + ttl if expires is None else expires
-    derived = qa_daemon.derive_ui_key(bytes.fromhex(key), expires if signed_expires is None else signed_expires)
+    derived = qa_daemon.derive_ui_key(bytes.fromhex(key), expires if signed_expires is None else signed_expires, d.ctx.ui_salt)
     headers = qa_daemon.sign_headers(derived, method, path, body)
     headers[qa_daemon.UI_EXPIRES_HEADER] = str(expires)
     return headers
@@ -164,7 +166,7 @@ def test_data_routes_need_a_signature_and_accept_a_ui_key():
         status, body, _h = ui(d, GET, API)
         check(status == 200 and len(body["sessions"]) == 1, f"UI key: {status}")
         nonce = d.last["signed"][qa_daemon.NONCE_HEADER]
-        derived_reply = qa_daemon.response_signature(qa_daemon.derive_ui_key(bytes.fromhex(KEY), int(d.last["signed"][qa_daemon.UI_EXPIRES_HEADER])),
+        derived_reply = qa_daemon.response_signature(qa_daemon.derive_ui_key(bytes.fromhex(KEY), int(d.last["signed"][qa_daemon.UI_EXPIRES_HEADER]), d.ctx.ui_salt),
                                                       nonce, 200, qa_daemon.sha256_hex(d.last["raw"]))
         check(_h.get(qa_daemon.RESPONSE_SIGNATURE_HEADER) == derived_reply, "the reply is signed with the UI key")
 
@@ -347,7 +349,7 @@ def test_video_is_served_signed_and_only_when_it_is_a_real_file():
         signed = ui_headers(d, GET, SESSION + "/video")
         status, body, headers = raw(d, GET, SESSION + "/video", signed, origin=own_origin(d))
         check(status == 200 and body == data and headers["Content-Type"] == "video/webm", f"{status}")
-        derived = qa_daemon.derive_ui_key(bytes.fromhex(KEY), int(signed[qa_daemon.UI_EXPIRES_HEADER]))
+        derived = qa_daemon.derive_ui_key(bytes.fromhex(KEY), int(signed[qa_daemon.UI_EXPIRES_HEADER]), d.ctx.ui_salt)
         expected = qa_daemon.response_signature(derived, signed[qa_daemon.NONCE_HEADER], 200, qa_daemon.sha256_hex(data))
         check(headers[qa_daemon.RESPONSE_SIGNATURE_HEADER] == expected, "the video reply is signed over its bytes")
         check(raw(d, GET, SESSION + "/video")[0] == 401, "signed requests only")
@@ -384,7 +386,12 @@ def test_a_process_squatting_on_the_port_is_not_trusted():
         cfg = tmp / "config"
         qa_daemon.save_state({"key": KEY, "port": server.server_address[1], "pid": 1}, cfg)
         check(qa_daemon.verify_daemon(cfg) is False, "an unsigned look-alike must fail the identity check")
-        check(qa_daemon.ui_url(cfg).startswith(f"http://{td.LOOPBACK}:{server.server_address[1]}/ui#k="), "address shape")
+        refused = False
+        try:
+            qa_daemon.ui_url(cfg)
+        except ValueError:
+            refused = True
+        check(refused, "no address, and so no key, is ever produced for a look-alike")
     finally:
         server.shutdown()
         server.server_close()
@@ -392,21 +399,66 @@ def test_a_process_squatting_on_the_port_is_not_trusted():
 
 
 def test_ui_url_carries_a_scoped_expiring_key_and_never_the_daemon_key():
-    tmp = Path(tempfile.mkdtemp(prefix="qa-ui-url-"))
-    try:
-        qa_daemon.save_state({"key": KEY, "port": 4321, "pid": 1}, tmp)
-        url = qa_daemon.ui_url(tmp, ttl=600, now=1000)
-        match = re.fullmatch(r"http://127\.0\.0\.1:4321/ui#k=([0-9a-f]{64})&e=([0-9]+)", url)
-        check(match is not None and match.group(2) == "1600", url)
-        check(match.group(1) != KEY and match.group(1) == qa_daemon.derive_ui_key(bytes.fromhex(KEY), 1600).hex(), "a derived key")
-        check(qa_daemon.ui_url(tmp, ttl=10 ** 9, now=0).endswith(f"&e={qa_daemon.UI_MAX_TTL_SECONDS}"), "the lifetime is capped")
-        check(qa_daemon.ui_url(tmp, ttl=1, now=0).endswith("&e=60"), "and floored")
+    with td.Daemon() as d:
+        qa_daemon.save_state({"key": KEY, "port": d.port, "pid": 1}, d.cfg)
+        now = time.time()
+        url = qa_daemon.ui_url(d.cfg, ttl=600, now=now)
+        match = re.fullmatch(rf"http://127\.0\.0\.1:{d.port}/ui#k=([0-9a-f]{{64}})&e=([0-9]+)", url)
+        check(match is not None and int(match.group(2)) == int(now) + 600, url)
+        derived = qa_daemon.derive_ui_key(bytes.fromhex(KEY), int(match.group(2)), d.ctx.ui_salt).hex()
+        check(match.group(1) != KEY and match.group(1) == derived, "a derived key")
+        check(qa_daemon.derive_ui_key(bytes.fromhex(KEY), int(match.group(2)), b"").hex() != derived, "the run salt is part of the key")
+        check(qa_daemon.ui_url(d.cfg, ttl=10 ** 9, now=now).endswith(f"&e={int(now) + qa_daemon.UI_MAX_TTL_SECONDS}"), "the lifetime is capped")
+        check(qa_daemon.ui_url(d.cfg, ttl=1, now=now).endswith(f"&e={int(now) + 60}"), "and floored")
+        check(qa_daemon.UI_DEFAULT_TTL_SECONDS == 3600, "one hour by default")
+        for body in ({"expires": 1}, {"expires": int(now) + qa_daemon.UI_MAX_TTL_SECONDS + 600}, {"expires": True}, {}):
+            check(d.json_post("/v1/ui-key", body)[0] == 400, f"refused: {body}")
+        check(d.json_post("/v1/ui-key", {"expires": int(now) + 60}, key=None)[0] == 401, "signed callers only")
+        status, _b, _h = ui(d, POST, "/v1/ui-key", {"expires": int(now) + 60})
+        check(status == 403, f"a UI key cannot ask for another key: {status}")
         refused = False
         try:
-            qa_daemon.ui_url(tmp / "missing")
+            qa_daemon.ui_url(d.cfg / "missing")
         except ValueError:
             refused = True
         check(refused, "no daemon state, no address")
+
+
+def test_a_restarted_daemon_refuses_every_earlier_ui_key():
+    with td.Daemon() as first:
+        expires = int(time.time()) + 600
+        old = qa_daemon.derive_ui_key(bytes.fromhex(KEY), expires, first.ctx.ui_salt)
+        check(ui(first, GET, API, expires=expires)[0] == 200, "the key works on the run that issued it")
+    with td.Daemon() as second:
+        check(second.ctx.ui_salt != first.ctx.ui_salt, "a new run, a new salt")
+        headers = qa_daemon.sign_headers(old, GET, API)
+        headers[qa_daemon.UI_EXPIRES_HEADER] = str(expires)
+        status = second.request(GET, API, key=None, presigned=headers, origin=own_origin(second))[0]
+        check(status == 401, f"a key from a previous run must be refused: {status}")
+
+
+def test_the_browser_gets_a_redirect_page_and_never_the_key_in_its_command_line():
+    tmp = Path(tempfile.mkdtemp(prefix="qa-ui-open-"))
+    seen = []
+    try:
+        url = f"http://127.0.0.1:4321/ui#k={'ab' * 32}&e=1700000000"
+        check(qa_daemon.open_ui(url, lambda arg: seen.append(arg) or True, tmp, linger=1) is True, "opened")
+        check(len(seen) == 1 and "ab" * 32 not in seen[0] and "k=" not in seen[0], f"argv must not carry the key: {seen}")
+        check(seen[0].startswith("file://"), seen[0])
+        page = Path(seen[0][len("file://"):])
+        check(html.escape(url, quote=True) in page.read_text(encoding="utf-8"), "the page redirects to the address")
+        if os.name == "posix":
+            check(page.stat().st_mode & 0o777 == 0o600 and page.parent.stat().st_mode & 0o777 == 0o700, "private page and folder")
+        for _ in range(100):
+            if not page.exists():
+                break
+            time.sleep(0.1)
+        check(not page.exists(), "the page deletes itself")
+        old = page.parent / "open-old.html"
+        old.write_text("x", encoding="utf-8")
+        os.utime(old, (0, 0))
+        qa_daemon.write_open_page(url, tmp)
+        check(not old.exists(), "stale pages are swept")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -440,6 +492,46 @@ def test_cli_ui_starts_the_daemon_and_prints_a_working_address():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_cli_ui_opens_the_browser_with_a_path_and_no_key():
+    if os.name != "posix":
+        return
+    tmp = Path(tempfile.mkdtemp(prefix="qa-ui-argv-"))
+    recorder = tmp / "browser.sh"
+    recorder.write_text(f'#!/bin/sh\nprintf \'%s\\n\' "$@" > "{tmp}/argv.txt"\n', encoding="utf-8")
+    recorder.chmod(0o700)
+    env = dict(os.environ, QA_SQUAD_CONFIG_DIR=str(tmp / "config"), CLAUDE_PROJECT_DIR=str(tmp), BROWSER=str(recorder))
+    cli = [sys.executable, str(BIN / "qa-cli")]
+    try:
+        shutil.copytree(td.FIXTURE, tmp / ".qa" / "sessions" / "sample-login")
+        done = subprocess.run(cli + ["ui", "--port", "0"], env=env, text=True, capture_output=True, timeout=60)
+        check(done.returncode == 0, f"ui failed: {done.stderr}")
+        key = re.search(r"#k=([0-9a-f]{64})", done.stdout).group(1)
+        argv = (tmp / "argv.txt").read_text(encoding="utf-8")
+        check(key not in argv and "#k=" not in argv, f"the browser command line must not carry the key: {argv!r}")
+        page = Path(argv.strip().replace("file://", "", 1))
+        check(page.parent == tmp / "config" / qa_daemon.UI_OPEN_DIR, f"a private redirect page: {argv!r}")
+        check(not any(key in line for line in subprocess.run(["ps", "-eo", "args"], text=True, capture_output=True).stdout.splitlines()),
+              "the key is in no process command line")
+    finally:
+        subprocess.run(cli + ["daemon", "stop"], env=env, text=True, capture_output=True, timeout=30)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_the_daemon_finishes_an_interrupted_edit_when_it_starts():
+    import test_editor as te
+    with te.Session() as session:
+        before = session.snapshot()
+        te.crash_after_first_write(session, {"op": "delete", "index": 1})
+        check(qa_editor.journal_dir(session.root).is_dir(), "an interrupted edit leaves its journal")
+        lines = []
+        server = qa_daemon.make_server(session.tmp, port=0, cfg=session.tmp / "cfg", logger=lines.append)
+        try:
+            check(session.snapshot() == before, "the session was rolled back at start")
+            check(any("recovered session" in line for line in lines), f"logged: {lines}")
+        finally:
+            server.server_close()
+
+
 def test_suite_show_mentions_the_manual_case():
     tmp = Path(tempfile.mkdtemp(prefix="qa-ui-suite-"))
     try:
@@ -447,7 +539,6 @@ def test_suite_show_mentions_the_manual_case():
         check(ts.run(tmp, "suite", "create", "smoke").returncode == 0, "create")
         check(ts.run(tmp, "suite", "add", "smoke", "sample-login").returncode == 0, "add")
         check("manual case" not in ts.run(tmp, "suite", "show", "smoke").stdout, "no case yet")
-        import qa_editor
         qa_editor.save_manual_case(tmp / ".qa" / "sessions" / "sample-login", CASE)
         shown = ts.run(tmp, "suite", "show", "smoke").stdout
         check("(manual case: 1 steps)" in shown, shown)

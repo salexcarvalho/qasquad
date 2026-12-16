@@ -88,8 +88,9 @@ recorded session and to write manual cases. Builds on the session format
 ### Edge Cases
 
 - Reloading the page loses the key (it is kept in memory only): run `qa-cli ui` again.
-- A UI key lasts 4 hours by default and at most 8 (`--ttl-minutes`); `daemon key --rotate` ends every
-  UI key at once.
+- A UI key lasts 1 hour by default and at most 8 (`--ttl-minutes`); `daemon key --rotate` and any
+  daemon restart (a new per-run salt) end every UI key at once. Do not reopen the address from the
+  browser history; run `qa-cli ui` again.
 - Two writers (an upload and an edit, or two edits) are serialized by one lock in the daemon.
 - A moved step keeps its `video_offset_ms`, so offsets may no longer increase; the timeline still
   seeks by the step's own offset.
@@ -105,9 +106,11 @@ recorded session and to write manual cases. Builds on the session format
 Interface and security:
 
 - **FR-101**: `qa-cli ui` MUST start the daemon when it is not running, verify the daemon identity
-  with a signed health request whose reply signature it checks, print the address and open it unless
-  `--no-open`. It MUST refuse when the process on the port cannot sign. It MUST never print or pass
-  the daemon key.
+  with a signed health request and obtain the UI key with a signed `POST /v1/ui-key` whose reply
+  signature it checks, print the address and open it unless `--no-open`. It MUST refuse when the
+  process on the port cannot sign. It MUST never print or pass the daemon key, and the browser MUST
+  be started with the path of a private redirect page (mode 0600 in a 0700 folder, deleted after 30
+  seconds, stale ones swept), never with the address, so the key is not in any command line.
 - **FR-102**: The daemon MUST serve the page at `GET /ui` and the assets `core.js`, `app.js` and
   `app.css` under `/ui/` from a fixed list of names (never a request-chosen path) with
   `Content-Security-Policy`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`,
@@ -115,8 +118,9 @@ Interface and security:
   data and need no signature; every other UI route is under `/v1/ui/` and is signed.
 - **FR-103**: A `/v1/ui/` request MUST be signed like every other request (ADR 0008) with the daemon
   key or with the UI key derived from it for the expiry carried in `X-QA-UI-Expires`
-  (`HMAC-SHA256(key, "qa-squad-ui-key-v1" LF expiry)`). The expiry MUST be in the future and at most
-  8 hours ahead. A UI key MUST be refused outside `/v1/ui/` routes. Replies are signed with the key
+  (`HMAC-SHA256(key, "qa-squad-ui-key-v1" LF expiry LF salt)`, `salt` being random bytes made when
+  the daemon starts and kept in memory only). The expiry MUST be in the future and at most 8 hours
+  ahead. A UI key MUST be refused outside `/v1/ui/` routes. Replies are signed with the key
   used; the page MUST refuse a 2xx reply without a valid signature.
 - **FR-104**: Under `/v1/ui/` an `Origin` header, when present, MUST be the daemon's own address;
   every `POST`, `PUT` and `DELETE` MUST carry it; a `Sec-Fetch-Site` of `cross-site` or `same-site`
@@ -140,7 +144,10 @@ Editing (`POST /v1/ui/sessions/<id>/edit`, body `{"op": ...}`):
   (not booleans) inside the step list; unknown operations and fields MUST be refused.
 - **FR-111**: Every edit MUST be one transaction: the session is validated and mask-checked before,
   the files that change are written atomically, `SHA256SUMS` is refreshed when it exists, the whole
-  session is validated and mask-checked again, and any failure restores every touched file.
+  session is validated and mask-checked again, and any failure restores every touched file. Writes
+  MUST be durable (fsync of each file and of the folder) and a journal of the original files, kept
+  next to the session folder until the edit ends, MUST let the next edit and the next daemon start
+  roll back an edit a crash interrupted and remove stale `.<name>.<hex>.tmp` files.
 - **FR-112**: `move` and `delete` MUST rewrite `step_ref` in `console.jsonl` and `_qa_step_ref` in
   `network.har` and `step_ref` in `manual_case.json`. A session keeps at least one step.
 - **FR-113**: `select_selector` MUST keep every alternative, move the chosen one first and set
@@ -192,7 +199,7 @@ Manual cases:
 
 ### Key Entities
 
-- **UI key**: `HMAC(daemon key, "qa-squad-ui-key-v1" LF expiry)`; carried as `#k=<hex>&e=<expiry>`.
+- **UI key**: `HMAC(daemon key, "qa-squad-ui-key-v1" LF expiry LF run salt)`; carried as `#k=<hex>&e=<expiry>`.
 - **Edit request**: one JSON object with an `op`.
 - **Manual case**: `manual_case.json` of a session.
 
@@ -217,6 +224,8 @@ Manual cases:
 - Anything that can read `~/.config/qa-squad/daemon.json` can read the recordings and derive any UI
   key; that is outside the threat model, as in ADR 0008.
 - A UI key kept in the browser history lets someone with the history use the editor until it
-  expires; the default is 4 hours and `daemon key --rotate` revokes it.
+  expires, the daemon restarts or the key is rotated; the default is 1 hour. A process that takes
+  the port after the daemon stops can read the key if the address is reopened from the history
+  within that time; it cannot use it against a new daemon.
 - Video synchronization and multi-tab behavior are not covered by an automated browser test.
 - Suites in the UI, the dashboard and the AI skills (slice 3c) are not part of this slice.

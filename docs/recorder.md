@@ -322,12 +322,15 @@ $CLI ui                       # starts the daemon when needed, prints the addres
 $CLI ui --no-open --ttl-minutes 60
 ```
 
-The address ends in `#k=<key>&e=<expiry>`. The key is derived from the daemon key, lasts 4 hours by
-default (8 at most) and works on the editor only: it cannot stop the daemon or upload a session
-([ADR 0010](adr/0010-ui-session-keys.md)). Treat the address as private while it is valid; the page
-removes it from the address bar and keeps the key in memory, so a reload needs `qa-cli ui` again.
-`daemon key --rotate` ends every editor key. The command refuses to print an address when the
-process on the daemon port cannot prove it holds the daemon key.
+The address ends in `#k=<key>&e=<expiry>`. The key is derived from the daemon key and a salt the
+daemon makes at start, lasts 1 hour by default (8 at most) and works on the editor only: it cannot stop
+the daemon or upload a session ([ADR 0010](adr/0010-ui-session-keys.md)). Treat the address as
+private while it is valid; the page removes it from the address bar and keeps the key in memory, so a
+reload needs `qa-cli ui` again. `daemon key --rotate` and any daemon restart end every editor key, so
+never reopen the address from the browser history; run `qa-cli ui` again. The command refuses to print
+an address when the process on the daemon port cannot prove it holds the daemon key. The browser is
+started with a short-lived redirect page in `~/.config/qa-squad/ui-open/`, not with the address, so
+the key does not show in `ps`; use `--no-open` and paste the address if your browser cannot read it.
 
 What the editor does (each save validates the whole session, refreshes `SHA256SUMS` and puts every
 file back if anything fails; a value that looks like a secret is refused):

@@ -2414,11 +2414,16 @@ def ui_cmd(args) -> int:
     if served and Path(served).resolve() != sessions_dir:
         print(f"note: the running daemon serves {served}", file=sys.stderr)
     minutes = max(1, min(args.ttl_minutes, qa_daemon.UI_MAX_TTL_SECONDS // 60))
-    url = qa_daemon.ui_url(ttl=minutes * 60)
+    try:
+        url = qa_daemon.ui_url(ttl=minutes * 60)
+    except ValueError as exc:
+        print(f"ui refused: {exc}", file=sys.stderr)
+        return 2
     print(url)
-    print(f"The key in the address expires in {minutes} minutes and works on the editor only; "
-          "keep the address private.", file=sys.stderr)
-    if not args.no_open and not webbrowser.open(url):
+    print(f"The key in the address expires in {minutes} minutes, works on the editor only and stops working "
+          "when the daemon restarts; keep the address private and do not reopen it from the browser history.",
+          file=sys.stderr)
+    if not args.no_open and not qa_daemon.open_ui(url, webbrowser.open):
         print("ui: no browser could be opened; paste the address above into one", file=sys.stderr)
     return 0
 

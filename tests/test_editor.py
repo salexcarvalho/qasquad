@@ -224,6 +224,96 @@ def test_an_invalid_session_is_not_edited_and_links_are_refused():
         raises(qa_session.SessionError, lambda: qa_editor.edit(s.root, {"op": "delete", "index": 0}), "symbolic")
 
 
+# ------------------------------------------------------------------------------ crash safety
+class Crash(BaseException):
+    """A power cut: not an Exception, so no rollback code runs."""
+
+
+def crash_after_first_write(session, request):
+    """Run an edit that dies when it is about to write its second file; returns nothing."""
+    original, calls = qa_editor.Backup.write, []
+
+    def dying(self, name, data):
+        if calls:
+            raise Crash()
+        calls.append(name)
+        original(self, name, data)
+
+    qa_editor.Backup.write = dying
+    try:
+        qa_editor.edit(session.root, request)
+    except Crash:
+        return calls
+    finally:
+        qa_editor.Backup.write = original
+    raise Failure("the simulated crash did not happen")
+
+
+def test_a_crash_between_files_is_rolled_back_at_the_next_start():
+    with Session() as s:
+        with_refs(s)
+        before = s.snapshot()
+        written = crash_after_first_write(s, {"op": "move", "index": 2, "to": 4})
+        check(written == [STEPS], f"only the first file was written: {written}")
+        check(s.valid(), "a session cut short in the middle must be detected as invalid")
+        check(qa_editor.journal_dir(s.root).is_dir(), "the journal survives the crash")
+        check(qa_editor.recover_all(s.tmp) == [s.root.name], "recovery reports the session")
+        check(not s.valid() and s.snapshot() == before, "the session is exactly as before the edit")
+        check(not qa_editor.journal_dir(s.root).exists(), "the journal is gone")
+        check(qa_editor.recover_all(s.tmp) == [], "nothing left to recover")
+
+
+def test_the_next_edit_finishes_recovery_first_and_stale_temporaries_are_removed():
+    with Session() as s:
+        before = s.snapshot()
+        crash_after_first_write(s, {"op": "delete", "index": 1})
+        stale = s.root / f".{STEPS}.0badc0de.tmp"
+        stale.write_text("half", encoding="utf-8")
+        qa_editor.edit(s.root, {"op": "move", "index": 3, "to": 2})
+        check(not stale.exists(), "stale temporary files are removed")
+        check(not s.valid(), f"valid after recovery and a new edit: {s.valid()}")
+        check(len(s.steps()) == len(ts.read_json(s.root / STEPS)["steps"]) and len(s.steps()) == 6, "the interrupted delete did not stick")
+        check(s.snapshot() != before, "the new edit was applied")
+        check(not qa_editor.journal_dir(s.root).exists(), "the journal is discarded after a good edit")
+
+
+def test_a_crash_while_a_new_file_is_created_removes_it():
+    with Session() as s:
+        original = qa_editor.Backup.write
+
+        def dying(self, name, data):
+            original(self, name, data)
+            raise Crash()
+
+        qa_editor.Backup.write = dying
+        try:
+            qa_editor.save_manual_case(s.root, case())
+        except Crash:
+            pass
+        finally:
+            qa_editor.Backup.write = original
+        check((s.root / CASE).exists(), "the crash left the new file behind")
+        check(qa_editor.recover(s.root) is True and not (s.root / CASE).exists() and not s.valid(), "rolled back")
+
+
+def test_every_write_is_flushed_to_disk_and_a_tampered_journal_is_confined():
+    with Session() as s:
+        synced, original = [], qa_editor.os.fsync
+        qa_editor.os.fsync = lambda fd: synced.append(fd) or original(fd)
+        try:
+            qa_editor.edit(s.root, {"op": "delete", "index": 1})
+        finally:
+            qa_editor.os.fsync = original
+        check(len(synced) >= 8, f"files and folders are fsynced: {len(synced)}")
+        before = s.snapshot()
+        journal = qa_editor.journal_dir(s.root)
+        journal.mkdir()
+        (journal / "0.bak").write_bytes(b"evil")
+        (journal / qa_editor.JOURNAL_FILE).write_text(json.dumps({"files": {"../escape.txt": "0.bak", "meta.json": "../0.bak", STEPS: "0.bak"}}), encoding="utf-8")
+        qa_editor.recover(s.root)
+        check(not (s.tmp / "escape.txt").exists() and (s.root / "meta.json").read_bytes() == before["meta.json"], "unknown names are ignored")
+
+
 # ------------------------------------------------------------------------------ manual cases
 def case(**fields):
     base = {"title": "Login", "steps": [{"action": "Open the login page", "expected": "The form shows", "step_ref": 1},
