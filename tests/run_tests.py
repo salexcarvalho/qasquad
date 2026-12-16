@@ -15,6 +15,7 @@ SUITES = [
     ("hooks behavior", TESTS_DIR / "test_hooks.py"),
     ("artifact reports and scopes", TESTS_DIR / "test_artifact_report.py"),
     ("english gate behavior", TESTS_DIR / "test_english_gate.py"),
+    ("session schema and fixture", TESTS_DIR / "test_session_schema.py"),
 ]
 
 

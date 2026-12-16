@@ -1,0 +1,88 @@
+{
+  "schema": "qa-squad/session/1",
+  "title": "Sample login and dashboard",
+  "steps": [
+    {
+      "type": "setViewport",
+      "ts": "2026-12-15T10:00:00.100Z",
+      "width": 1280,
+      "height": 720,
+      "deviceScaleFactor": 1,
+      "isMobile": false,
+      "hasTouch": false,
+      "isLandscape": true,
+      "video_offset_ms": null
+    },
+    {
+      "type": "navigate",
+      "ts": "2026-12-15T10:00:00.200Z",
+      "url": "https://example.com/login",
+      "video_offset_ms": null
+    },
+    {
+      "type": "change",
+      "ts": "2026-12-15T10:00:03.000Z",
+      "selectors": [
+        [
+          "aria/Email"
+        ],
+        [
+          "#email"
+        ]
+      ],
+      "value": "user@example.com",
+      "role": "textbox",
+      "name": "Email",
+      "video_offset_ms": null
+    },
+    {
+      "type": "change",
+      "ts": "2026-12-15T10:00:05.000Z",
+      "selectors": [
+        [
+          "aria/Password"
+        ],
+        [
+          "#password"
+        ]
+      ],
+      "value": "<masked>",
+      "masked": true,
+      "role": "textbox",
+      "name": "Password",
+      "video_offset_ms": null
+    },
+    {
+      "type": "click",
+      "ts": "2026-12-15T10:00:07.000Z",
+      "selectors": [
+        [
+          "[data-testid=login-submit]"
+        ],
+        [
+          "aria/Sign in"
+        ],
+        [
+          "form > button"
+        ]
+      ],
+      "role": "button",
+      "name": "Sign in",
+      "video_offset_ms": null
+    },
+    {
+      "type": "navigate",
+      "ts": "2026-12-15T10:00:08.000Z",
+      "url": "https://example.com/dashboard",
+      "video_offset_ms": null,
+      "assertions": [
+        {
+          "type": "url",
+          "expected": "https://example.com/dashboard",
+          "source": "auto",
+          "confirmed": true
+        }
+      ]
+    }
+  ]
+}

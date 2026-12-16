@@ -34,3 +34,7 @@ tests/fixtures/*
 
 # The scope and report tests assert on the Portuguese story fixtures and the pt-BR report pack.
 tests/test_artifact_report.py
+
+# Spec Kit skills are third-party generated files; one English line there trips the morphology
+# heuristic on a plural acronym.
+.claude/skills/speckit-constitution/SKILL.md :: placeholders intentionally deferred

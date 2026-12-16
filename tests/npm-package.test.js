@@ -34,6 +34,14 @@ test("package.json is publishable", () => {
   assert.ok(fs.existsSync(path.join(ROOT, pkg.bin.qasquad)));
 });
 
+test("spikes and specs are not part of the published package", () => {
+  for (const entry of pkg.files) {
+    assert.ok(!entry.startsWith("spikes"), "spikes must not be shipped");
+    assert.ok(!entry.startsWith("docs"), "docs must not be shipped");
+    assert.ok(!entry.startsWith("tests"), "tests must not be shipped");
+  }
+});
+
 test("bin is executable and starts with a node shebang", () => {
   if (process.platform !== "win32") {
     fs.accessSync(BIN, fs.constants.X_OK);

@@ -1,0 +1,2 @@
+{"ts": "2026-12-15T10:00:03.100Z", "level": "warn", "source": "console", "text": "Autocomplete attribute is missing on the email input", "step_ref": 2}
+{"ts": "2026-12-15T10:00:08.700Z", "level": "error", "source": "console", "text": "Failed to load widgets: HTTP 500", "url": "https://example.com/dashboard", "stack": "Error: Failed to load widgets: HTTP 500\n    at loadWidgets (https://example.com/static/app.js:10:15)", "step_ref": 5}
