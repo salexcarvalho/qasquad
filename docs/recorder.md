@@ -292,7 +292,7 @@ $CLI ci-template github --out - --qasquad-version 0.9.0
 
 The workflow runs on `pull_request` and manually, with `contents: read`, actions pinned to a commit
 and no secret value. It installs your dependencies, the pinned `@salexcarvalho/qasquad` (no install
-scripts) and the Playwright browser, runs the suite and uploads `docs/qa/executions/`. Set the
+scripts) and the Playwright browser, runs the suite with `--trace off --video off` and uploads `docs/qa/executions/` (kept 7 days). Traces and videos record typed values, including secrets, so keep them off in CI: turning them on exposes those values in the downloadable artifact. Set the
 repository variable `QA_BASE_URL` and map each `QA_<FIELD>` secret in the `env:` block (a commented
 example is there). The repository must contain `.qa/suites/` and the sessions, or, smaller, the
 generated tests added with `suite add --test`. Pin a qasquad release that includes `run`.

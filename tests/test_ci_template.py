@@ -106,10 +106,12 @@ def test_the_workflow_has_the_expected_structure():
                     "Install the QA Squad CLI (pinned, no install scripts)", "Install the Playwright browser",
                     "Run the suite", "Upload the executions"], f"steps: {names}")
     run = next(s for s in job["steps"] if s["name"] == "Run the suite")
-    check(run["run"] == f"python3 {qa_ci.QA_CLI_PATH} run smoke", f"run command: {run['run']}")
+    check(run["run"] == f"python3 {qa_ci.QA_CLI_PATH} run smoke --trace off --video off", f"run command: {run['run']}")
     check(run["env"] == {"QA_BASE_URL": "${{ vars.QA_BASE_URL }}"}, f"env: {run['env']}")
     upload = job["steps"][-1]
     check(upload["if"] == "always()" and upload["with"]["path"] == "docs/qa/executions/", "executions are always uploaded")
+    check(upload["with"]["retention-days"] == "7", f"retention: {upload['with']}")
+    check("record typed values" in workflow() and "expose" in workflow(), "the trace/video warning comment")
     install = next(s for s in job["steps"] if "QA Squad CLI" in s["name"])
     check(install["run"] == "npm install --no-save --ignore-scripts @salexcarvalho/qasquad@0.7.0", install["run"])
 

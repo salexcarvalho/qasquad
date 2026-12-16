@@ -72,6 +72,9 @@ jobs:
       - name: Install the Playwright browser
         run: npx playwright install --with-deps chromium
 
+      # SECURITY: Playwright traces and videos record typed values, including secrets such as
+      # QA_ADMIN_PIN. They are therefore switched off here. Turning them on in CI would expose
+      # those values in the downloadable artifact.
       - name: Run the suite
         env:
           # Repository variable (not a secret): the URL of the environment under test.
@@ -79,7 +82,7 @@ jobs:
           # Masked values of the recorded sessions are read from QA_<FIELD> variables. Map each one
           # from a repository secret here, for example:
           # QA_ADMIN_PIN: ${{ secrets.QA_ADMIN_PIN }}
-        run: python3 %%CLI%% run %%SUITE%%
+        run: python3 %%CLI%% run %%SUITE%% --trace off --video off
 
       - name: Upload the executions
         if: always()
@@ -88,7 +91,7 @@ jobs:
           name: qa-squad-executions
           path: docs/qa/executions/
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 7
 """
 
 
