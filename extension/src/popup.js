@@ -173,7 +173,7 @@
     }
   }
 
-  /** Send to the daemon; when it is down (or refuses the token) fall back to the ZIP download. */
+  /** Send to the daemon; when it is down (refuses the key, or does not prove it is the daemon) fall back to the ZIP download. */
   async function onSend(id) {
     showMessage("");
     try {
@@ -181,7 +181,7 @@
       if (!built) return;
       const settings = await bridgeLib.loadSettings(chrome.storage.local);
       try {
-        const client = bridgeLib.createClient({ port: settings.port, token: settings.token });
+        const client = bridgeLib.createClient({ port: settings.port, key: settings.key });
         const result = await client.sendSession(id, built.files);
         showMessage("msgSent", [result.id], "ok");
       } catch (error) {

@@ -31,7 +31,8 @@ closed port.
 **Acceptance Scenarios**:
 
 1. **Given** a running daemon and a pairing code, **When** the options page submits the code,
-   **Then** the extension stores the token and the code cannot be used again.
+   **Then** the extension stores the key (the code and the key are never sent in clear) and the code
+   cannot be used again.
 2. **Given** a paired extension, **When** a recording stops, **Then** the popup uploads the session
    and `qa-cli session list` shows its id without `session import`.
 3. **Given** the daemon is stopped, **When** the popup sends a session, **Then** the ZIP is
@@ -43,8 +44,8 @@ closed port.
 
 **Acceptance Scenarios**:
 
-1. **Given** a request without a token, **Then** the answer is 401, for known and unknown routes.
-2. **Given** a valid token and an unknown `Origin` (or `null`), **Then** the answer is 403.
+1. **Given** a request without a valid signature, **Then** the answer is 401, for known and unknown routes.
+2. **Given** a valid signature and an unknown `Origin` (or `null`), **Then** the answer is 403.
 3. **Given** a `Host` other than `127.0.0.1:<port>` or `localhost:<port>`, **Then** the answer is 403
    (DNS rebinding).
 4. **Given** `..`, encoded separators, backslashes or NUL in a path, **Then** the answer is 400.
@@ -93,34 +94,48 @@ closed port.
 
 ### Edge Cases
 
-- The daemon restarts: the token persists (pairing survives), open uploads are discarded and the
+- The daemon restarts: the key persists (pairing survives), open uploads are discarded and the
   extension starts a new upload.
 - A stale open upload for the same id (browser closed mid-upload): the next `POST /v1/sessions`
   answers 409, the extension aborts the old upload and retries once; uploads older than one hour are
   removed on the next open.
 - Uploading a session that already exists with different content answers 409; `finish` accepts
   `{"force": true}` to replace it.
-- `daemon token --rotate` invalidates every paired extension at once: it must pair again.
+- `daemon key --rotate` invalidates every paired extension at once: it must pair again.
 - The browser prompts for local network access in newer Chrome versions: allow it for the extension.
 
 ## Requirements *(mandatory)*
 
 ### Functional Requirements
 
-- **FR-001**: `qa-cli daemon start|stop|status|token` MUST manage a daemon bound to `127.0.0.1` only.
+- **FR-001**: `qa-cli daemon start|stop|status|key` MUST manage a daemon bound to `127.0.0.1` only.
   `start` runs it in the background (`--foreground` for the process itself), prints a pairing code
-  and never the token; `status` never prints the token; `stop` uses the authenticated shutdown
-  route (no PID signals); `token` prints the token, `--rotate` replaces it and `--pair` prints a new
-  pairing code.
-- **FR-002**: The token MUST be 256 bits from `secrets`, stored in `~/.config/qa-squad/daemon.json`
+  and never the key; `status` never prints the key; `stop` uses the signed shutdown route (no PID
+  signals); `key` never prints the key: `--pair` prints a new pairing code and `--rotate` replaces
+  the key and prints a code.
+- **FR-002**: The key MUST be 256 bits from `secrets`, stored in `~/.config/qa-squad/daemon.json`
   (folder 0700, file 0600, rewritten atomically, tightened when found loosened) and compared with
   `hmac.compare_digest`.
-- **FR-003**: Pairing MUST use a short single-use code (8 characters, 5 minutes, 5 wrong attempts).
-  Only a salted hash of the code is stored. `POST /v1/pair` requires an allowed `Origin`.
+- **FR-003**: Pairing MUST use a short single-use code (12 characters, 5 minutes, 5 wrong attempts)
+  that is never sent. `POST /v1/pair` requires an allowed `Origin` and takes `{client_nonce, proof}`
+  with `proof = HMAC(code, "qa-squad-pair-client-v1" LF client_nonce)`. The reply is `{server_nonce,
+  wrapped_key, proof}`: the key XOR an HMAC pad derived from the code and both nonces, plus the
+  daemon's own proof of the code. The extension MUST reject a reply whose proof does not verify
+  (ADR 0008). The code is kept in `pairing.json` (mode 0600) until used or expired.
 - **FR-004**: Every request MUST pass, in this order: `Host` check (403), `Origin` check when the
-  header is present (403; a request without `Origin` still needs the token), then the token (401)
-  for every route except `GET /v1/health` and `POST /v1/pair`. Unknown routes answer 401 before 404.
-  CORS headers are sent only for the allowed extension `Origin`.
+  header is present (403; a request without `Origin` still needs a signature), then the request
+  signature (401) for every route except `POST /v1/pair` and an unsigned `GET /v1/health`. The
+  signature is `X-QA-Signature = HMAC-SHA256(key, "qa-squad-request-v1" LF method LF target LF
+  timestamp LF nonce LF body sha256)` with `X-QA-Timestamp` within 120 seconds, a nonce used once and
+  `X-QA-Content-SHA256` equal to the digest of the received body (checked while streaming; a mismatch
+  is 401 and leaves no partial file). Unknown routes answer 401 before 404. CORS headers are sent
+  only for the allowed extension `Origin`, allow the four `X-QA-*` request headers and expose
+  `X-QA-Response-Signature`.
+- **FR-004a**: Every reply to a verified request MUST carry `X-QA-Response-Signature =
+  HMAC-SHA256(key, "qa-squad-response-v1" LF request nonce LF status LF sha256(reply body))`. The
+  extension MUST verify it on every reply, run a signed `GET /v1/health` before sending any session
+  data, and on a missing or wrong signature stop sending, raise `DaemonUntrusted` and fall back to
+  the ZIP with a warning. The key and the code never appear in a request.
 - **FR-005**: Bodies MUST have a `Content-Length` (411), no `Transfer-Encoding` (400), and stay under
   64 KiB (JSON), 128 MiB (a file), 8 MiB (a video chunk) and 500 MiB per session (413).
 - **FR-006**: Paths MUST be split and decoded once; `.`, `..`, `/`, `\` and NUL in a segment are
@@ -138,7 +153,7 @@ closed port.
 - **FR-010**: `get_network` MUST filter by `status` (`500`, `>=400`, `5xx`), `domain` and `step`;
   `get_console` by minimum `level`; headers and bodies are opt-in. `get_frames` returns an image only
   for one explicit step with `include_data` and a size cap. `create_bug_from_session` runs
-  `qa-cli session to-bug`; `generate_test` writes a file only with `write: true`, inside the project.
+  `qa-cli session to-bug`; `generate_test` writes a file only with `write: true`, inside the project: the directory is resolved and must stay in the project, the file name must be plain, a symbolic link target is refused, the file is opened with `O_NOFOLLOW` (and `O_EXCL` without `overwrite`) and a file with several hard links is never truncated.
 - **FR-011**: `qa_codegen.py` MUST generate Playwright, Gherkin, Cypress, Selenium (Python) and Robot
   Framework deterministically from a validated, mask-checked session, as described in the Design
   decisions. `qa-cli session gen` refuses invalid or leaking sessions and existing files without
@@ -147,7 +162,7 @@ closed port.
   `session confirm` turns one into `source: user`, `confirmed: true`. Both refresh `SHA256SUMS` and
   roll back a change that makes the session invalid.
 - **FR-013**: The extension MUST offer the daemon mode only after pairing, send through the bridge
-  client, and fall back to the ZIP on a network failure, 401, 403 or 5xx. The manifest gains only
+  client, and fall back to the ZIP on a network failure, 401, 403, 5xx or an untrusted peer. The manifest gains only
   `options_ui`; no host permission is added (the daemon replies with CORS headers for the extension
   origin).
 
@@ -156,10 +171,10 @@ closed port.
 | Topic | Decision | Reason |
 |---|---|---|
 | Upload protocol | `POST /v1/sessions` opens, `PUT .../files/<name>` per file, `PUT .../chunks/video?index=N`, `POST .../finish`. The roadmap named `POST /v1/sessions` and `PUT .../chunks/video`; the per-file route is the generalization. | One small request per file keeps every body under a hard limit, lets the video stream in chunks and reuses the existing import validation at the end. |
-| Pairing | The pairing code is exchanged for the token; the 256-bit token is never typed. Code state lives in `pairing.json` (hash only) so a separate CLI process can create it for the running daemon. | The roadmap says "pairing through a short code pasted in the extension options page". |
-| Missing `Origin` | A request without `Origin` is accepted with a valid token (curl, scripts); an `Origin` that is present must be the extension. Pairing requires an `Origin`. | Browsers always send `Origin` on cross-origin POST and PUT, so a web page cannot omit it. |
+| Pairing | The pairing code is turned into the key without being sent (mutual proofs, key wrapped with the code); the 256-bit key is never typed. Code state lives in `pairing.json` (mode 0600, short lived) so a separate CLI process can create it for the running daemon; the daemon needs the code itself to prove it knows it, so a hash is not enough. The code has 60 bits because the client proof is verifiable material. | The roadmap says "pairing through a short code pasted in the extension options page". |
+| Missing `Origin` | A request without `Origin` is accepted with a valid signature (scripts); an `Origin` that is present must be the extension. Pairing requires an `Origin`. | Browsers always send `Origin` on cross-origin POST and PUT, so a web page cannot omit it. |
 | Fail closed on upload | The daemon rejects an upload whose mask-check finds anything; `session import` of a ZIP still only warns. | Nothing reaches disk unmasked through the network path. |
-| Stopping | `stop` calls `POST /v1/shutdown` with the token. | A PID from a file can be reused by another process. |
+| Stopping | `stop` calls `POST /v1/shutdown` with a signed request. | A PID from a file can be reused by another process. |
 | MCP registration | `qa-sessions` entry in `plugins/qa-squad/.mcp.json`, command `python3`, sessions folder from `QA_SESSIONS_DIR` or the project's `.qa/sessions`. | Stdlib only; no daemon needed to read. |
 | Screenshots through MCP | Opt-in, one step, size cap. | Pixels cannot be masked (accepted risk in the threat model). |
 | `value_template` | Only `{{faker.<module>.<name>}}` for the names in `qa_codegen.FAKER_MAP`; anything else uses the recorded value. | Deterministic mapping to Python Faker and FakerLibrary. |
@@ -169,22 +184,23 @@ closed port.
 
 ### Key Entities
 
-- **Daemon state** (`daemon.json`): token, port, pid, sessions folder, start time.
-- **Pairing record** (`pairing.json`): salt, hash, attempts, expiry.
+- **Daemon state** (`daemon.json`): signing key, port, pid, sessions folder, start time.
+- **Pairing record** (`pairing.json`): code, attempts, expiry.
 - **Open upload** (`<sessions>/.upload-<id>/`): staging folder plus the next expected chunk index.
 - **Finding candidate**: output of `session triage`, shaped as the arguments of `qa-cli finding`.
 
 ## Success Criteria *(mandatory)*
 
-- **SC-001**: `python3 tests/test_daemon.py` proves: no token 401, wrong Origin 403, wrong Host 403,
-  traversal 400, oversize 413, non-loopback bind refused, constant-time comparison, token file mode,
-  rotation, pairing limits, chunk order, leak refusal, stale upload purge and symlink refusal.
+- **SC-001**: `python3 tests/test_daemon.py` proves: no or wrong signature 401, stale timestamp 401, replayed nonce 401, altered body, path or query 401, signed replies, wrong Origin 403, wrong Host 403,
+  traversal 400, oversize 413, non-loopback bind refused, constant-time comparison, key file mode,
+  rotation, pairing without sending the code, pairing limits, chunk order, leak refusal, stale upload purge and symlink refusal.
 - **SC-002**: `python3 tests/test_mcp.py` proves the handshake, the eight tools, `get_network`
   filtering, pagination and the response cap, and that no planted secret reaches a response.
 - **SC-003**: `python3 tests/test_codegen.py` proves syntactically valid output for each framework,
   masked values never written, Faker mapping, confirmed-only assertions and triage to finding.
 - **SC-004**: `node --test extension/tests/bridge.test.js` proves the client protocol, the fallback
-  rules and a full pairing, upload and `session list` round trip against the real daemon.
+  rules, signed requests, an impostor server that receives no session data and fails pairing, and a
+  full pairing, upload and `session list` round trip against the real daemon.
 - **SC-005**: `scripts/validate_package.py` passes with 21 agents and 31 skills documented.
 
 ## Assumptions and limits

@@ -188,7 +188,7 @@
     "message": "Testar conexão"
   },
   "btnForget": {
-    "message": "Esquecer token"
+    "message": "Esquecer chave"
   },
   "statePaired": {
     "message": "Pareado com o daemon."
@@ -211,12 +211,18 @@
     "message": "Pareado. As gravações finalizadas serão enviadas ao daemon."
   },
   "msgDaemonUp": {
-    "message": "O daemon respondeu."
+    "message": "Um daemon responde, mas a extensão não está pareada, então ele não pode ser verificado."
   },
   "msgDaemonDown": {
     "message": "O daemon não responde. \"qa-cli daemon start\" está rodando nesta porta?"
   },
   "msgForgotten": {
-    "message": "O token foi removido; as gravações serão exportadas como ZIP."
+    "message": "A chave foi removida; as gravações serão exportadas como ZIP."
+  },
+  "msgDaemonVerified": {
+    "message": "O daemon respondeu e provou possuir a chave do pareamento."
+  },
+  "msgDaemonUntrusted": {
+    "message": "Um processo responde nesta porta, mas não provou ser o seu daemon. Nada foi enviado. Pare o outro programa ou escolha outra porta."
   }
 }

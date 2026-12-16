@@ -263,6 +263,47 @@ def test_generate_test_returns_code_and_writes_only_inside_the_project():
         check(result["isError"] and not (p.root.parent / "escape").exists(), "directory must stay inside the project")
 
 
+def generate_robot(project, **extra):
+    return project.call(TOOL_GENERATE, session_id=SESSION_ID, framework="robot", write=True, **extra)
+
+
+def test_generate_test_never_writes_through_a_symlink_or_outside_the_project():
+    with Project() as p, tempfile.TemporaryDirectory() as elsewhere:
+        victim = Path(elsewhere) / "victim.txt"
+        victim.write_text("precious", encoding="utf-8")
+        outside = Path(elsewhere) / "outside"
+        outside.mkdir()
+        _r, data, _t = generate_robot(p)
+        written = p.root / data["written_to"]
+        written.unlink()
+        written.symlink_to(victim)
+        for overwrite in (False, True):
+            result, data, _t = generate_robot(p, overwrite=overwrite)
+            check(result["isError"], f"a symlink target must be refused (overwrite={overwrite}): {data}")
+            check(victim.read_text(encoding="utf-8") == "precious", "the file behind the symlink must stay intact")
+        written.unlink()
+        (p.root / "linkdir").symlink_to(outside)
+        result, _d, _t = generate_robot(p, directory="linkdir")
+        check(result["isError"] and not list(outside.iterdir()), "a directory symlink leading outside must be refused")
+        for bad in ("../escape", "/tmp/qa-escape", "a/../../escape"):
+            result, _d, _t = generate_robot(p, directory=bad)
+            check(result["isError"], f"directory {bad!r} must be refused")
+        os.link(victim, written)
+        result, _d, _t = generate_robot(p, overwrite=True)
+        check(result["isError"] and victim.read_text(encoding="utf-8") == "precious",
+              "a hard link to another file is not overwritten")
+
+
+def test_write_test_validates_the_generated_file_name():
+    for name in ("", ".", "..", "a/b.robot", "..\\evil.robot", "x\x00y.robot", "../x"):
+        try:
+            qa_mcp._safe_filename(name)
+        except qa_mcp.ToolError:
+            continue
+        raise Failure(f"file name {name!r} must be refused")
+    check(qa_mcp._safe_filename("login.robot") == "login.robot", "a plain name passes")
+
+
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
 
 

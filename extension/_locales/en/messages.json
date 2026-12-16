@@ -188,7 +188,7 @@
     "message": "Test connection"
   },
   "btnForget": {
-    "message": "Forget token"
+    "message": "Forget key"
   },
   "statePaired": {
     "message": "Paired with the daemon."
@@ -211,12 +211,18 @@
     "message": "Paired. Finished recordings will be sent to the daemon."
   },
   "msgDaemonUp": {
-    "message": "The daemon answers."
+    "message": "A daemon answers, but this extension is not paired, so it cannot be verified."
   },
   "msgDaemonDown": {
     "message": "The daemon does not answer. Is \"qa-cli daemon start\" running on this port?"
   },
   "msgForgotten": {
-    "message": "The token was removed; recordings will be exported as ZIP files."
+    "message": "The key was removed; recordings will be exported as ZIP files."
+  },
+  "msgDaemonVerified": {
+    "message": "The daemon answers and proved it holds the pairing key."
+  },
+  "msgDaemonUntrusted": {
+    "message": "A process answers on this port but could not prove it is your daemon. Nothing was sent. Stop the other program or choose another port."
   }
 }

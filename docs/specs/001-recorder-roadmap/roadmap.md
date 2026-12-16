@@ -135,8 +135,9 @@ P2 = desirable.
    Minimal permissions: `activeTab`, `storage`, `tabCapture`, `offscreen`, `scripting`;
    `webRequest` and `debugger` only in opt-in mode; host permissions through
    `optional_host_permissions` per domain allowlist.
-2. **Local daemon**: `qa-cli daemon start|stop|status|token` (Python `http.server` /
-   `ThreadingHTTPServer`). Binds only to 127.0.0.1, Bearer token, `Origin` check
+2. **Local daemon**: `qa-cli daemon start|stop|status|key` (Python `http.server` /
+   `ThreadingHTTPServer`). Binds only to 127.0.0.1, HMAC-signed requests and replies (ADR 0008;
+   originally a Bearer token), `Origin` check
    (`chrome-extension://<fixed id>`) and `Host` check (anti DNS rebinding), size limit, paths
    confined to the sessions directory.
 3. **Format `sessions/<id>/`** (spec 002, schema `qa-squad/session/1`):
@@ -283,7 +284,7 @@ Goal: remove the manual ZIP step, give agents direct access to the session and g
 several frameworks.
 
 Deliverables:
-- `qa-cli daemon start|stop|status|token` (127.0.0.1, random 256-bit token in
+- `qa-cli daemon start|stop|status|key` (127.0.0.1, random 256-bit signing key in
   `~/.config/qa-squad/daemon.json` mode 0600, pairing through a short code pasted in the extension
   options page, `Origin` + `Host` checked, maximum `Content-Length`, chunked video upload). The
   extension gains a "send to daemon" mode with automatic fallback to ZIP when the daemon is down.
@@ -310,7 +311,7 @@ Deliverables:
 Acceptance criteria:
 - With the daemon on, the extension sends a session and `qa-cli session list` shows the id without
   manual import; with the daemon off, the fallback produces a ZIP and the UI warns.
-- Daemon security test (`tests/test_daemon.py`): request without token returns 401; valid token with
+- Daemon security test (`tests/test_daemon.py`): request without a valid signature returns 401; a valid signature with
   wrong `Origin` returns 403; `Host` other than 127.0.0.1/localhost returns 403; path traversal
   (`../`) returns 400; body above the limit returns 413; bind refuses 0.0.0.0.
 - MCP test (`tests/test_mcp.py`): `initialize` handshake + `tools/list` return the 8 tools;
@@ -401,10 +402,10 @@ opt-in, explicit and documented.
   domain through `optional_host_permissions` (not `<all_urls>`).
 - **Recording indicator**: active badge/icon plus a discreet, non-persistent injected banner while
   recording.
-- **Daemon**: 127.0.0.1 only; random 256-bit token, file mode 0600, constant-time comparison; fixed
+- **Daemon**: 127.0.0.1 only; random 256-bit signing key (never sent), file mode 0600, constant-time comparison, signed requests and replies; fixed
   extension `Origin` (stable ID through the `key`), validated `Host` (anti DNS rebinding),
   restricted CORS, no arbitrary file listing endpoint, confined paths, size limits, token rotation
-  (`qa-cli daemon token --rotate`), `Cache-Control: no-store`.
+  (`qa-cli daemon key --rotate`), `Cache-Control: no-store`.
 - **Minimal manifest permissions**: `activeTab`, `storage`, `tabCapture`, `offscreen`, `scripting`;
   `webRequest` and `debugger` only when the matching mode is enabled (`optional_permissions`); no
   broad `tabs`, no `cookies`, no fixed `<all_urls>`; default MV3 CSP (no `unsafe-eval`, no remote
@@ -428,7 +429,7 @@ opt-in, explicit and documented.
 | `tabCapture` needs a user gesture and has restrictions (active tab, one stream per tab) | Medium | Medium | Always start from a popup click; document the limitation; video is optional (steps + console + HAR work without it); spike in `spikes/tabcapture/` |
 | MAIN-world wrapper does not see static resources, WebSocket, or every body; the app may replace `fetch` later | Medium | Medium | ADR 0001; opt-in `webRequest` for metadata; CDP mode in F4; document coverage per mode |
 | Secret leak in video/HAR/steps | Medium | Critical | Masking at the source, fail-closed `mask-check`, allowlist, recording warning; test with a secrets fixture; never publish a session without passing the gate |
-| Local daemon attacked by a web page (CSRF/DNS rebinding) | Low | High | Token + Origin + Host + restricted CORS; negative tests in `tests/test_daemon.py`; loopback-only bind |
+| Local daemon attacked by a web page (CSRF/DNS rebinding) | Low | High | Signed requests + Origin + Host + restricted CORS; negative tests in `tests/test_daemon.py`; loopback-only bind |
 | Fragile selectors produce flaky tests | High | Medium | Ranking with alternatives, `role+name`, use `data-testid` when present; `qa-flaky-detect` (F3); the existing "graduation after 3 PASS" criterion |
 | Size explosion (video/HAR) and the 12 MB report budget | Medium | Medium | Reference evidence instead of embedding; HAR compression (gzip); body limit; video 1280x720 12-15 fps; `session prune` |
 | Breaking the "zero deps / stdlib" rule | Medium | Medium | Python stdlib in daemon/MCP; JS without a bundler; own schema validator; ADR 0004 |
@@ -448,7 +449,7 @@ They are recorded in the ADRs as "Accepted (recommended default, revisable)".
 | # | Decision | Chosen default | Record |
 |---|---|---|---|
 | 1 | Default network/console capture | MAIN-world wrapper (no yellow bar); `chrome.debugger` as an opt-in deep mode in F4. Confirmed by the maintainer. A spike on 3 apps closes the numbers. | ADR 0001 |
-| 2 | Extension to machine bridge | HTTP daemon on 127.0.0.1 + token in the MVP, ZIP as fallback; re-evaluate Native Messaging only before the Web Store | ADR 0002 |
+| 2 | Extension to machine bridge | HTTP daemon on 127.0.0.1 + signed requests (ADR 0008) in the MVP, ZIP as fallback; re-evaluate Native Messaging only before the Web Store | ADR 0002 |
 | 3 | Where the extension lives | Monorepo (`extension/` in the qa-squad repo): one release, one CI, same session schema | ADR 0003 |
 | 4 | Web Store / optional SaaS | Do not publish until F3 is stable; ship a ZIP in GitHub Releases + `qasquad install-extension`. A hosted SaaS is outside the plan (it contradicts the local-first differentiator) unless the maintainer wants to monetize | ADR 0005 |
 | 5 | Framework order | Playwright, Gherkin, Cypress, Selenium, Robot (Selenium/Robot at P2 because qa-recorder's evidence for them is weak) | roadmap (this table) |

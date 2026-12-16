@@ -7,6 +7,7 @@ Playwright and Cypress runs against the demo app need a browser and stay in the 
 """
 from __future__ import annotations
 
+import ast
 import json
 import re
 import shutil
@@ -31,6 +32,9 @@ WELCOME = "Welcome back"
 FRAMEWORK_FLAG = "--framework"
 ASSERT_URL = "https://example.com/dashboard"
 EMAIL_TEMPLATE = "{{faker.internet.email}}"
+INJECTION = "1); require('child_process').execSync('id'); (1"
+VIEWPORT_ERROR = "setViewport width/height must be positive integers"
+PAYLOAD = 'q"\'`${x}*/\n\r\u2028\u202e  \t#@{y}%{z}|\\'
 HOSTILE = 'Say "hi"\n${x} `t` \\ \'q\' @{list} %{env}'
 
 
@@ -128,6 +132,107 @@ def test_hostile_text_cannot_break_out_of_generated_code():
             parse_gherkin(code)
         else:
             check("\n    ${x}" not in code and "${x}" not in code.replace("\\${x}", ""), "robot variables must be escaped")
+
+
+def expect_codegen_error(framework, mutate, needle):
+    try:
+        generate(framework, mutate)
+    except qa_codegen.CodegenError as exc:
+        check(needle in str(exc), f"{framework}: unexpected message {exc}")
+        return
+    raise Failure(f"{framework}: a hostile session must be refused")
+
+
+def test_viewport_values_must_be_positive_integers():
+    for bad in (INJECTION, True, 0, -5, 1.5, None, 100000, [1280]):
+        def mutate(path, bad=bad):
+            ts.edit_steps(lambda steps: steps[0].update({"width": bad}))(path)
+
+        for framework in qa_codegen.FRAMEWORKS:
+            tmp, session, _p = load(mutate)
+            with tmp:
+                session["steps"][0]["width"] = bad
+                try:
+                    qa_codegen.generate(session, framework)
+                except qa_codegen.CodegenError as exc:
+                    check(VIEWPORT_ERROR in str(exc), f"{framework}: message {exc}")
+                    continue
+            raise Failure(f"{framework}: viewport width {bad!r} must be refused")
+    tmp, session, _p = load()
+    with tmp:
+        session["steps"][0]["height"] = INJECTION
+        for framework in qa_codegen.FRAMEWORKS:
+            try:
+                qa_codegen.generate(session, framework)
+                raise Failure(f"{framework}: a hostile height must be refused")
+            except qa_codegen.CodegenError:
+                pass
+
+
+def test_viewport_numbers_are_the_only_unquoted_values():
+    code = generate("robot")["code"]
+    check("Set Window Size    1280    720" in code, "robot viewport")
+    check("setViewportSize({ width: 1280, height: 720 })" in generate(PLAYWRIGHT)["code"], "playwright viewport")
+
+
+def test_schema_rejects_a_non_integer_viewport():
+    for bad in (INJECTION, 0):
+        def mutate(path, bad=bad):
+            ts.edit_steps(lambda steps: steps[0].update({"height": bad}))(path)
+
+        tmp = tempfile.TemporaryDirectory()
+        with tmp:
+            path = ts.make_session(tmp.name, mutate)
+            check(qa_session.validate_session(path) != [], f"schema must refuse height {bad!r}")
+
+
+def test_hostile_fields_never_leave_their_literal_in_any_framework():
+    def hostile(path):
+        def edit(steps):
+            steps[1].update({"url": "https://example.com/" + PAYLOAD})
+            steps[2].update({"name": PAYLOAD, "value": PAYLOAD, "selectors": [["css:" + PAYLOAD], [PAYLOAD]]})
+            steps[4].update({"name": PAYLOAD, "selectors": [[f"[data-testid={json.dumps(PAYLOAD)}]"]]})
+            steps[5].update({"url": PAYLOAD, "assertions": [
+                {"type": "text", "expected": PAYLOAD, "source": "user", "confirmed": True},
+                {"type": "element_visible", "expected": "x", "selector": PAYLOAD, "source": "user", "confirmed": True},
+                {"type": "text", "expected": PAYLOAD, "source": "ai", "confirmed": False}]})
+        ts.edit_steps(edit)(path)
+        meta = ts.read_json(path / "meta.json")
+        meta["title"] = PAYLOAD
+        ts.write_json(path / "meta.json", meta)
+
+    for framework in qa_codegen.FRAMEWORKS:
+        code = generate(framework, hostile)["code"]
+        check("\u2028" not in code and "\u202e" not in code and "\r" not in code, f"{framework}: raw line or bidi characters")
+        if framework in (PLAYWRIGHT, "cypress"):
+            node_check(code, ".js")
+            outside = re.sub(r'"(?:[^"\\\n]|\\.)*"|//[^\n]*', "", code)
+            check("${x}" not in outside and "`" not in outside, f"{framework}: the payload stays inside string literals")
+        elif framework == "selenium":
+            tree = compile(code, "generated.py", "exec", flags=ast.PyCF_ONLY_AST)
+            check(any(isinstance(n, ast.Constant) and n.value == PAYLOAD for n in ast.walk(tree)),
+                  "selenium: the payload survives only as a string constant")
+        elif framework == "robot":
+            lines = code.splitlines()
+            lines.pop(lines.index("*** Test Cases ***") + 1)
+            check(all(ln.startswith(("    ", "*** ", "Library", "#")) or not ln for ln in lines),
+                  "robot: every line is a known construct")
+            check(code.count("*** ") == 2, "robot: no hostile value opens a section")
+            live = "\n".join(ln for ln in lines if not ln.lstrip().startswith("#"))
+            check("*** Keywords ***" not in code and "${x}" not in live.replace("\\${x}", ""), "robot: escaped")
+        else:
+            parse_gherkin(code)
+            check(all(ln.lstrip().split(" ")[0] in ("Feature:", "Scenario", "Given", "When", "Then", "And", "Examples:", "|", "#")
+                      or not ln.strip() for ln in code.splitlines()), "gherkin: every line is a known construct")
+
+
+def test_robot_values_cannot_start_cells_comments_or_sections():
+    check(qa_codegen.rb_arg("a    b") == "a b", "cell separator collapsed")
+    check(qa_codegen.rb_arg("#x").startswith("\\#"), "a leading hash is escaped")
+    check(qa_codegen.rb_arg("a\u2028b\x0bc") == "a\\nb\\nc", "line breaks become the escape")
+    check(qa_codegen.rb_arg("${x} %{y} @{z} &{w}") == "\\${x} \\%{y} \\@{z} \\&{w}", "variables escaped")
+    check(qa_codegen.rb_test_name("*** Keywords ***").startswith("\\*"), "a title cannot open a section")
+    check(qa_codegen.rb_test_name("   ") == "Recorded flow", "an empty title gets a name")
 
 
 def test_faker_placeholders_map_to_each_framework():

@@ -146,25 +146,36 @@ python3 examples/recorder-demo/server.py          # http://localhost:8765/, Ctrl
 ```bash
 CLI="python3 <plugin>/bin/qa-cli"
 $CLI daemon start        # background, 127.0.0.1:47615; prints a pairing code (valid 5 minutes, single use)
-$CLI daemon status       # running or stopped, port, sessions folder, config file mode; never the token
-$CLI daemon token --pair # a new pairing code
-$CLI daemon token        # prints the token (for scripts); --rotate replaces it, so extensions must pair again
+$CLI daemon status       # running or stopped, port, sessions folder, config file mode; never the key
+$CLI daemon key --pair   # a new pairing code (12 characters)
+$CLI daemon key --rotate # replaces the signing key and prints a new code; extensions must pair again
 $CLI daemon stop
 ```
 
 `start` stores sessions under the project's `.qa/sessions/` (`--sessions-dir` changes it, `--port 0`
-picks a free port). The token lives in `~/.config/qa-squad/daemon.json` (mode 0600; the
+picks a free port). The signing key lives in `~/.config/qa-squad/daemon.json` (mode 0600; the
 `QA_SQUAD_CONFIG_DIR` environment variable moves the folder), the log in `daemon.log` next to it
-(method, path and status only; never headers, bodies or tokens).
+(method, path and status only; never headers, bodies or keys).
 
 Pair once: open the extension options page (popup, "Daemon settings"), keep the port, paste the code
 and press **Pair**. From then on a finished recording is sent when you stop it, and every saved
-recording gets a **Send** button. When the daemon cannot be used (down, token refused, server error)
-the extension downloads the ZIP and the popup says why. Choose "Export a ZIP only" in the options to
-turn the daemon mode off, or **Forget token** to unpair.
+recording gets a **Send** button. When the daemon cannot be used (down, signature refused, server error,
+or the process on the port cannot prove it is your daemon) the extension downloads the ZIP and the
+popup says why. Choose "Export a ZIP only" in the options to turn the daemon mode off, or **Forget
+key** to unpair. **Test connection** reports "verified" only when the daemon signs its reply.
 
-What the daemon refuses (each case has a test in `tests/test_daemon.py`): a request without the
-token (401); a valid token with an `Origin` other than the extension, including `null` (403); a `Host`
+How the bridge authenticates (ADR 0008): the extension and the daemon share a 256-bit key that is
+never sent. Every request carries `X-QA-Timestamp`, `X-QA-Nonce`, `X-QA-Content-SHA256` and
+`X-QA-Signature` (HMAC-SHA256 over method, path and query, timestamp, nonce and body digest), and
+every reply carries `X-QA-Response-Signature`. The extension verifies a signed `GET /v1/health`
+before it sends anything from a session, so a program that grabbed the port first gets nothing and
+the recording is exported as a ZIP. The pairing code is not sent either: the extension sends a proof
+of it, the daemon answers with a proof and the key wrapped with the code. There is no Bearer token
+and no `curl` shortcut; scripts must sign their requests (`qa_daemon.sign_headers`).
+
+What the daemon refuses (each case has a test in `tests/test_daemon.py`): a request with a missing or
+wrong signature, a timestamp more than 120 seconds off, a repeated nonce or a body that differs from
+the signed digest (401); a valid signature with an `Origin` other than the extension, including `null` (403); a `Host`
 other than `127.0.0.1:<port>` or `localhost:<port>` (403); `..`, encoded separators or backslashes in
 a path (400); a body over the limits (413); a bind to anything but the loopback address; a session that
 fails validation, checksums or mask-check (422, nothing stored); a second upload of the same id with
@@ -184,7 +195,7 @@ reads `.qa/sessions/` from disk, no daemon needed). Set `QA_SESSIONS_DIR` to rea
 | `get_console` | lines at or above `level`; filter `step` |
 | `get_frames` | the screenshot list; one image with `step` and `include_data` (pixels cannot be masked) |
 | `create_bug_from_session` | runs `qa-cli session to-bug` (validation and mask-check first) |
-| `generate_test` | code for a framework; `write: true` writes inside the project |
+| `generate_test` | code for a framework; `write: true` writes inside the project (never through a symbolic link, never outside it; `overwrite` is needed to replace a file) |
 
 Every list has `offset`, `limit` (default 25, at most 100), `total`, `next_offset` and `truncated`;
 no response is larger than 60000 characters. A session that fails validation or mask-check is
@@ -215,15 +226,19 @@ resilience, data integrity, accessibility) in session-evidence mode, and `/qa-sq
 
 ### Manual test checklist (Phase 2)
 
-1. `daemon start`, then `daemon status`: running, mode `0o600`, no token in the output.
+1. `daemon start`, then `daemon status`: running, mode `0o600`, no key in the output.
 2. Load the extension, open its options page, pair with the printed code. A second use of the same code
    must fail.
 3. Record on the demo app (`python3 examples/recorder-demo/server.py`), stop: the popup says the session
    was sent, and `session list` shows it. Check `session validate <id> --require-checksums` and that the
    video (when recorded) plays.
 4. `daemon stop`, record again, stop: a ZIP is downloaded and the popup explains the fallback.
-5. Start the daemon, then rotate the token (`daemon token --rotate`): sending fails over to the ZIP
+5. Start the daemon, then rotate the key (`daemon key --rotate`): sending fails over to the ZIP
    until you pair again.
+   Port squatting check: stop the daemon, run `python3 -m http.server 47615 --bind 127.0.0.1` in an
+   empty folder, press **Test connection** (it must say a process answers but could not prove it is
+   your daemon), then record and stop: a ZIP is downloaded, the warning names the unsigned reply and
+   the squatter's log shows no request carrying session data.
 6. In Claude Code, check `/mcp` lists `qa-sessions`, ask the agent for the failing requests of a
    session and confirm the answer cites the step.
 7. `session gen <id> --framework playwright`, set the `QA_` variables, run the test against the demo app.

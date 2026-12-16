@@ -23,6 +23,7 @@ import base64
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -366,18 +367,53 @@ def tool_generate_test(args: dict) -> dict:
     return payload
 
 
-def _write_test(args: dict, result: dict) -> str:
-    base = project_dir().resolve()
-    folder = (base / str(args.get("directory") or "tests/qa-recorded")).resolve()
+def _safe_filename(name) -> str:
+    """A bare file name: no separator, no `..`, no NUL."""
+    text = str(name or "")
+    if not text or text in (".", "..") or any(c in text for c in ("/", "\\", "\x00")) or Path(text).name != text:
+        raise ToolError("the generated file name is not a plain file name")
+    return text
+
+
+def _target_folder(base: Path, directory) -> Path:
+    """The folder to write into, resolved (symlinks followed) and required to stay inside `base`."""
+    folder = (base / str(directory or "tests/qa-recorded")).resolve()
     try:
         folder.relative_to(base)
     except ValueError as exc:
         raise ToolError("directory must stay inside the project") from exc
-    target = folder / result["filename"]
-    if target.exists() and args.get("overwrite") is not True:
-        raise ToolError(f"{target.relative_to(base)} exists; pass overwrite to replace it")
+    return folder
+
+
+def _open_target(target: Path, overwrite: bool) -> int:
+    """Open the file without following a symlink; never truncates before the file is vetted."""
+    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    if not overwrite:
+        flags |= os.O_EXCL
+    try:
+        return os.open(target, flags, 0o644)
+    except FileExistsError as exc:
+        raise ToolError(f"{target.name} exists; pass overwrite to replace it") from exc
+    except OSError as exc:
+        raise ToolError(f"cannot write {target.name}: {exc.strerror or 'refused'}") from exc
+
+
+def _write_test(args: dict, result: dict) -> str:
+    base = project_dir().resolve()
+    folder = _target_folder(base, args.get("directory"))
+    target = folder / _safe_filename(result["filename"])
+    if target.is_symlink():
+        raise ToolError(f"{target.name} is a symbolic link; refusing to write through it")
     folder.mkdir(parents=True, exist_ok=True)
-    target.write_text(result["code"], encoding="utf-8")
+    if _target_folder(base, args.get("directory")) != folder:
+        raise ToolError("directory changed while writing; refusing")
+    fd = _open_target(target, args.get("overwrite") is True)
+    with os.fdopen(fd, "wb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+            raise ToolError(f"{target.name} is not a plain single-link file; refusing to overwrite it")
+        handle.truncate(0)
+        handle.write(result["code"].encode("utf-8"))
     return target.relative_to(base).as_posix()
 
 

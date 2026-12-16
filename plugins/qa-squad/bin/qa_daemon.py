@@ -1,15 +1,23 @@
 """Local session daemon: receives recorded sessions from the browser extension over loopback HTTP.
 
 Only the Python standard library is used (Python 3.9 compatible). The design is fixed by ADR 0002
-and the threat model (T4 to T6): the daemon binds 127.0.0.1 only, every request needs a matching
-`Host`, a known `Origin` (when the header is present) and a 256-bit Bearer token compared in
-constant time, bodies have hard size limits, and every path is confined to the sessions directory.
-The only unauthenticated routes are the health probe and the one-time pairing exchange.
+and the threat model (T4 to T7, ADR 0008): the daemon binds 127.0.0.1 only, every request needs a
+matching `Host`, a known `Origin` (when the header is present) and an HMAC-SHA256 signature made with
+a 256-bit key that is never sent over the wire (timestamp window, single-use nonce, body digest),
+and every reply is signed back so the extension can tell the daemon from a process squatting on the
+port. Bodies have hard size limits and every path is confined to the sessions directory.
+The only unsigned routes are the health probe and the one-time pairing exchange; the pairing code
+is never sent either: both sides prove they know it and the key travels wrapped with it.
+
+Signed requests carry `X-QA-Timestamp`, `X-QA-Nonce`, `X-QA-Content-SHA256` and `X-QA-Signature`
+= HMAC(key, "qa-squad-request-v1", method, target, timestamp, nonce, body sha256), joined by LF.
+Signed replies carry `X-QA-Response-Signature`
+= HMAC(key, "qa-squad-response-v1", request nonce, status, reply body sha256), joined by LF.
 
 Upload protocol (all JSON replies, `Cache-Control: no-store`):
 
-    POST /v1/pair                              {"code": "ABCD-EFGH"} -> {"token": "..."}
-    GET  /v1/health                            -> {"ok": true}
+    POST /v1/pair                              {"client_nonce", "proof"} -> {"server_nonce", "wrapped_key", "proof"}
+    GET  /v1/health                            -> {"ok": true} (signed reply when the request is signed)
     GET  /v1/sessions                          -> {"sessions": [...]}
     POST /v1/sessions                          {"id": "<id>"} opens an upload
     PUT  /v1/sessions/<id>/files/<name>        raw body, one allowed session file
@@ -18,7 +26,7 @@ Upload protocol (all JSON replies, `Cache-Control: no-store`):
     DELETE /v1/sessions/<id>/upload            discards an open upload
     POST /v1/shutdown                          stops the daemon
 
-Nothing here logs headers, bodies or tokens.
+Nothing here logs headers, bodies or keys.
 """
 from __future__ import annotations
 
@@ -54,11 +62,14 @@ LOG_FILE = "daemon.log"
 JSON_TYPE = "application/json"
 SERVICE_NAME = "qa-squad-daemon"
 STATE_SESSIONS_KEY = "sessions_dir"
+KEY_FIELD = "key"
 LENGTH_HEADER = "Content-Length"
+UNSIGNED_MESSAGE = "missing or invalid request signature"
 
-TOKEN_BYTES = 32  # 256 bits
+KEY_BYTES = 32  # 256 bits
 PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-PAIR_LENGTH = 8
+PAIR_LENGTH = 12  # 60 bits: the code is never sent, but a proof derived from it is
+PAIR_GROUP = 4
 PAIR_TTL_SECONDS = 300
 PAIR_MAX_ATTEMPTS = 5
 
@@ -72,6 +83,26 @@ SOCKET_TIMEOUT = 30
 READ_BLOCK = 1024 * 1024
 STAGING_PREFIX = ".upload-"
 CORS_MAX_AGE = "600"
+
+# Request and reply signing (ADR 0008).
+TIMESTAMP_HEADER = "X-QA-Timestamp"
+NONCE_HEADER = "X-QA-Nonce"
+DIGEST_HEADER = "X-QA-Content-SHA256"
+SIGNATURE_HEADER = "X-QA-Signature"
+RESPONSE_SIGNATURE_HEADER = "X-QA-Response-Signature"
+SIGNING_HEADERS = (TIMESTAMP_HEADER, NONCE_HEADER, DIGEST_HEADER, SIGNATURE_HEADER)
+REQUEST_LABEL = "qa-squad-request-v1"
+RESPONSE_LABEL = "qa-squad-response-v1"
+PAIR_CLIENT_LABEL = "qa-squad-pair-client-v1"
+PAIR_SERVER_LABEL = "qa-squad-pair-server-v1"
+PAIR_WRAP_LABEL = "qa-squad-pair-wrap-v1"
+SIGNATURE_WINDOW_SECONDS = 120
+SIGNATURE_AUTH_SCHEME = "QA-HMAC"
+CHALLENGE = {"WWW-Authenticate": SIGNATURE_AUTH_SCHEME}
+HEX_NONCE_RE = re.compile(r"^[0-9a-f]{32}$")
+HEX_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+TIMESTAMP_RE = re.compile(r"^[0-9]{1,12}$")
+EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 
 
 class HttpError(Exception):
@@ -113,8 +144,8 @@ def read_private_json(path: Path):
     return value if isinstance(value, dict) else None
 
 
-def new_token() -> str:
-    return secrets.token_hex(TOKEN_BYTES)
+def new_key() -> str:
+    return secrets.token_hex(KEY_BYTES)
 
 
 def load_state(cfg: Path = None):
@@ -125,24 +156,33 @@ def save_state(state: dict, cfg: Path = None) -> None:
     write_private_json((cfg or config_dir()) / STATE_FILE, state)
 
 
-def ensure_token(cfg: Path = None, rotate: bool = False) -> str:
-    """Return the persisted token, creating (or replacing, with `rotate`) it as needed."""
+def ensure_key(cfg: Path = None, rotate: bool = False) -> str:
+    """Return the persisted signing key (hex), creating (or replacing, with `rotate`) it as needed."""
     state = load_state(cfg) or {}
-    if rotate or not state.get("token"):
-        state["token"] = new_token()
-        state["token_created_at"] = int(time.time())
+    if rotate or not state.get(KEY_FIELD):
+        state[KEY_FIELD] = new_key()
+        state["key_created_at"] = int(time.time())
         save_state(state, cfg)
-    return state["token"]
+    return state[KEY_FIELD]
 
 
-class TokenStore:
-    """Reads the current token from daemon.json, so `daemon token --rotate` applies at once."""
+def key_bytes(hex_key) -> bytes:
+    """The raw signing key, or b"" when the stored value is not a well formed 256-bit key."""
+    try:
+        raw = bytes.fromhex(str(hex_key or ""))
+    except ValueError:
+        return b""
+    return raw if len(raw) == KEY_BYTES else b""
+
+
+class KeyStore:
+    """Reads the current key from daemon.json, so `daemon key --rotate` applies at once."""
 
     def __init__(self, cfg: Path = None):
         self.cfg = cfg
         self._lock = threading.Lock()
         self._stamp = None
-        self._token = ""
+        self._key = ""
 
     def get(self) -> str:
         path = (self.cfg or config_dir()) / STATE_FILE
@@ -154,9 +194,56 @@ class TokenStore:
         with self._lock:
             if stamp != self._stamp:
                 state = read_private_json(path) or {}
-                self._token = str(state.get("token") or "")
+                self._key = str(state.get(KEY_FIELD) or "")
                 self._stamp = stamp
-            return self._token
+            return self._key
+
+
+# ------------------------------------------------------------------------------ signing
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _mac(key: bytes, *parts) -> str:
+    return hmac.new(key, "\n".join(str(p) for p in parts).encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def request_signature(key: bytes, method: str, target: str, timestamp: str, nonce: str, digest: str) -> str:
+    return _mac(key, REQUEST_LABEL, method, target, timestamp, nonce, digest)
+
+
+def response_signature(key: bytes, nonce: str, status: int, digest: str) -> str:
+    return _mac(key, RESPONSE_LABEL, nonce, status, digest)
+
+
+def sign_headers(key: bytes, method: str, target: str, body: bytes = b"", now: float = None) -> dict:
+    """Headers a client must send for a signed request (used by `qa-cli daemon stop` and the tests)."""
+    timestamp = str(int(time.time() if now is None else now))
+    nonce = secrets.token_hex(16)
+    digest = sha256_hex(body)
+    return {TIMESTAMP_HEADER: timestamp, NONCE_HEADER: nonce, DIGEST_HEADER: digest,
+            SIGNATURE_HEADER: request_signature(key, method, target, timestamp, nonce, digest)}
+
+
+class NonceCache:
+    """Remembers the nonces of accepted requests for as long as their timestamp could still pass."""
+
+    def __init__(self, ttl: int = 2 * SIGNATURE_WINDOW_SECONDS, clock=time.time):
+        self.ttl = ttl
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._seen = {}
+
+    def accept(self, nonce: str) -> bool:
+        """True the first time `nonce` is seen inside the window, False for a replay."""
+        now = self.clock()
+        with self._lock:
+            for old in [n for n, expires in self._seen.items() if expires <= now]:
+                del self._seen[old]
+            if nonce in self._seen:
+                return False
+            self._seen[nonce] = now + self.ttl
+            return True
 
 
 # ------------------------------------------------------------------------------ pairing
@@ -164,23 +251,49 @@ def normalize_code(code) -> str:
     return re.sub(r"[\s-]", "", str(code or "")).upper()
 
 
-def _digest(salt: str, code: str) -> str:
-    return hashlib.sha256((salt + code).encode("utf-8")).hexdigest()
+def new_pairing_code() -> str:
+    return "".join(secrets.choice(PAIR_ALPHABET) for _ in range(PAIR_LENGTH))
+
+
+def format_code(code: str) -> str:
+    return "-".join(code[i:i + PAIR_GROUP] for i in range(0, len(code), PAIR_GROUP))
+
+
+def pair_client_proof(code: str, client_nonce: str) -> str:
+    """What the extension sends instead of the code: HMAC(code, label, client nonce), joined by LF."""
+    return _mac(code.encode("utf-8"), PAIR_CLIENT_LABEL, client_nonce)
+
+
+def pair_wrap_pad(code: str, client_nonce: str, server_nonce: str) -> bytes:
+    return hmac.new(code.encode("utf-8"), "\n".join((PAIR_WRAP_LABEL, client_nonce, server_nonce)).encode("utf-8"),
+                    hashlib.sha256).digest()
+
+
+def pair_server_proof(code: str, client_nonce: str, server_nonce: str, wrapped_key: str) -> str:
+    return _mac(code.encode("utf-8"), PAIR_SERVER_LABEL, client_nonce, server_nonce, wrapped_key)
+
+
+def pairing_reply(code: str, client_nonce: str, key: bytes) -> dict:
+    """The key, wrapped with a pad only the code holders can derive, and the daemon's proof of the code."""
+    server_nonce = secrets.token_hex(16)
+    pad = pair_wrap_pad(code, client_nonce, server_nonce)
+    wrapped = bytes(k ^ p for k, p in zip(key, pad)).hex()
+    return {"server_nonce": server_nonce, "wrapped_key": wrapped,
+            "proof": pair_server_proof(code, client_nonce, server_nonce, wrapped)}
 
 
 def create_pairing_code(cfg: Path = None, now: float = None) -> str:
-    """Create a short single-use code (shown once) and persist only its salted hash."""
-    code = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(PAIR_LENGTH))
-    salt = secrets.token_hex(8)
+    """Create a short single-use code (shown once). The file is private (0600) and short lived."""
+    code = new_pairing_code()
     write_private_json((cfg or config_dir()) / PAIRING_FILE, {
-        "salt": salt, "hash": _digest(salt, code), "attempts": 0,
+        "code": code, "attempts": 0,
         "expires_at": (time.time() if now is None else now) + PAIR_TTL_SECONDS,
     })
-    return f"{code[:4]}-{code[4:]}"
+    return format_code(code)
 
 
 class PairingStore:
-    """Redeems the code created by `daemon start` or `daemon token --pair`."""
+    """Redeems the code created by `daemon start` or `daemon key --pair`, without ever receiving it."""
 
     def __init__(self, cfg: Path = None, clock=time.time):
         self.cfg = cfg
@@ -190,26 +303,27 @@ class PairingStore:
     def _path(self) -> Path:
         return (self.cfg or config_dir()) / PAIRING_FILE
 
-    def redeem(self, code) -> bool:
+    def redeem(self, client_nonce: str, proof: str):
+        """Return the code when `proof` shows the client knows it (single use); None otherwise."""
         with self._lock:
             path = self._path()
             record = read_private_json(path)
             if record is None:
-                return False
+                return None
             if self.clock() > float(record.get("expires_at", 0)):
                 path.unlink(missing_ok=True)
-                return False
-            expected = str(record.get("hash", ""))
-            given = _digest(str(record.get("salt", "")), normalize_code(code))
-            if hmac.compare_digest(given.encode("ascii"), expected.encode("ascii", "replace")):
+                return None
+            code = str(record.get("code", ""))
+            expected = pair_client_proof(code, client_nonce)
+            if hmac.compare_digest(str(proof).encode("ascii", "replace"), expected.encode("ascii")):
                 path.unlink(missing_ok=True)
-                return True
+                return code
             record["attempts"] = int(record.get("attempts", 0)) + 1
             if record["attempts"] >= PAIR_MAX_ATTEMPTS:
                 path.unlink(missing_ok=True)
             else:
                 write_private_json(path, record)
-            return False
+            return None
 
 
 # ------------------------------------------------------------------------------ uploads
@@ -357,10 +471,11 @@ def split_path(raw_path: str) -> list:
 
 # ------------------------------------------------------------------------------ context
 class DaemonContext:
-    def __init__(self, sessions_dir: Path, token_provider, allowed_origins, pairing=None,
-                 max_upload_bytes: int = MAX_UPLOAD_BYTES, logger=None):
+    def __init__(self, sessions_dir: Path, key_provider, allowed_origins, pairing=None,
+                 max_upload_bytes: int = MAX_UPLOAD_BYTES, logger=None, nonces=None):
         self.sessions_dir = Path(sessions_dir)
-        self.token_provider = token_provider
+        self.key_provider = key_provider
+        self.nonces = nonces or NonceCache()
         self.allowed_origins = frozenset(allowed_origins)
         self.pairing = pairing or PairingStore()
         self.uploads = Uploads(self.sessions_dir, max_upload_bytes)
@@ -393,6 +508,7 @@ class Handler(BaseHTTPRequestHandler):
     # -- request pipeline
     def _serve(self):
         self._origin = None
+        self._signing = None  # (key, request nonce, declared body digest) once a request is verified
         try:
             self._check_host()
             self._origin = self._check_origin()
@@ -404,7 +520,7 @@ class Handler(BaseHTTPRequestHandler):
             except HttpError:
                 self._authorize()  # unknown routes answer 401 first: probing learns nothing
                 raise
-            if name not in PUBLIC_ROUTES:
+            if name not in PUBLIC_ROUTES or (name == "health" and self._carries_signature()):
                 self._authorize()
             getattr(self, "route_" + name)(params)
         except HttpError as err:
@@ -429,20 +545,48 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(403, "origin not allowed")
         return values[0]
 
+    def _carries_signature(self) -> bool:
+        return any(self.headers.get(name) is not None for name in SIGNING_HEADERS)
+
+    def _signed_values(self):
+        """The four signing headers, each exactly once and well formed; 401 otherwise."""
+        values = []
+        for name, pattern in ((TIMESTAMP_HEADER, TIMESTAMP_RE), (NONCE_HEADER, HEX_NONCE_RE),
+                              (DIGEST_HEADER, HEX_DIGEST_RE), (SIGNATURE_HEADER, HEX_DIGEST_RE)):
+            found = self.headers.get_all(name) or []
+            if len(found) != 1 or not pattern.match(found[0]):
+                raise HttpError(401, UNSIGNED_MESSAGE, CHALLENGE)
+            values.append(found[0])
+        return values
+
     def _authorize(self):
-        scheme, _, value = (self.headers.get("Authorization") or "").partition(" ")
-        token = self.ctx.token_provider()
-        given = value.strip().encode("utf-8")
-        if scheme.lower() != "bearer" or not token \
-                or not hmac.compare_digest(given, token.encode("utf-8")):
-            raise HttpError(401, "missing or invalid token", {"WWW-Authenticate": "Bearer"})
+        """Verify the HMAC signature, then the time window and the nonce; remember them for the reply."""
+        timestamp, nonce, digest, given = self._signed_values()
+        key = key_bytes(self.ctx.key_provider())
+        expected = request_signature(key, self.command, self.path, timestamp, nonce, digest) if key else ""
+        if not key or not hmac.compare_digest(given.encode("ascii"), expected.encode("ascii")):
+            raise HttpError(401, UNSIGNED_MESSAGE, CHALLENGE)
+        if abs(time.time() - int(timestamp)) > SIGNATURE_WINDOW_SECONDS:
+            raise HttpError(401, "request timestamp is outside the allowed window; check the clock", CHALLENGE)
+        if not self.ctx.nonces.accept(nonce):
+            raise HttpError(401, "request nonce was already used", CHALLENGE)
+        self._signing = (key, nonce, digest)
+        if self.headers.get(LENGTH_HEADER) in (None, "0") and not self.headers.get("Transfer-Encoding"):
+            self._check_digest(EMPTY_SHA256)
+
+    def _check_digest(self, actual: str) -> None:
+        """The body that arrived must be the one that was signed (compared in constant time)."""
+        if self._signing is None:
+            return
+        if not hmac.compare_digest(actual.encode("ascii"), self._signing[2].encode("ascii")):
+            raise HttpError(401, "body does not match the signed digest", CHALLENGE)
 
     def _preflight(self):
         if self._origin is None:
             raise HttpError(403, "origin required")
         headers = {
             "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-            "Access-Control-Allow-Headers": "Authorization, Content-Type",
+            "Access-Control-Allow-Headers": ", ".join(SIGNING_HEADERS + ("Content-Type",)),
             "Access-Control-Max-Age": CORS_MAX_AGE,
         }
         if self.headers.get("Access-Control-Request-Private-Network") == "true":
@@ -459,8 +603,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Connection", "close")
+        if self._signing is not None:
+            key, nonce, _digest = self._signing
+            self.send_header(RESPONSE_SIGNATURE_HEADER, response_signature(key, nonce, status, sha256_hex(body)))
         if self._origin:
             self.send_header("Access-Control-Allow-Origin", self._origin)
+            self.send_header("Access-Control-Expose-Headers", RESPONSE_SIGNATURE_HEADER)
             self.send_header("Vary", "Origin")
         for key, value in (extra or {}).items():
             self.send_header(key, value)
@@ -482,21 +630,25 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(413, f"body is larger than the {limit} byte limit")
         return length
 
-    def _stream_to(self, handle, length: int) -> None:
+    def _stream_to(self, handle, length: int) -> str:
+        """Copy the body to `handle`; returns its SHA-256 so the caller can check the signed digest."""
         remaining = length
+        hasher = hashlib.sha256()
         while remaining > 0:
             block = self.rfile.read(min(remaining, READ_BLOCK))
             if not block:
                 raise HttpError(400, "body shorter than Content-Length")
             handle.write(block)
+            hasher.update(block)
             remaining -= len(block)
+        return hasher.hexdigest()
 
     def _receive(self, target: Path, length: int, mode: str) -> None:
         """Stream the body into `target`; a failed transfer leaves the file as it was."""
         before = target.stat().st_size if target.exists() else None
         try:
             with target.open(mode) as handle:
-                self._stream_to(handle, length)
+                self._check_digest(self._stream_to(handle, length))
         except (HttpError, OSError):
             if before is None:
                 target.unlink(missing_ok=True)
@@ -512,6 +664,7 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length) if length else b""
         if len(raw) != length:
             raise HttpError(400, "body shorter than Content-Length")
+        self._check_digest(sha256_hex(raw))
         if not raw:
             return {}
         try:
@@ -536,9 +689,14 @@ class Handler(BaseHTTPRequestHandler):
         if self._origin is None:
             raise HttpError(403, "pairing is only accepted from the extension")
         body = self._json_body(MAX_JSON_BYTES)
-        if not self.ctx.pairing.redeem(body.get("code")):
+        nonce, proof = body.get("client_nonce"), body.get("proof")
+        if not (isinstance(nonce, str) and HEX_NONCE_RE.match(nonce) and isinstance(proof, str)):
+            raise HttpError(400, "client_nonce (32 hex characters) and proof are required")
+        key = key_bytes(self.ctx.key_provider())
+        code = self.ctx.pairing.redeem(nonce, proof) if key else None
+        if code is None:
             raise HttpError(403, "invalid, expired or already used pairing code")
-        self._reply(200, {"token": self.ctx.token_provider()})
+        self._reply(200, pairing_reply(code, nonce, key))
 
     def route_list_sessions(self, _params):
         self._reply(200, {"sessions": qa_session.list_sessions(self.ctx.sessions_dir)})
@@ -635,12 +793,12 @@ class DaemonServer(ThreadingHTTPServer):
 
 def make_server(sessions_dir: Path, port: int = DEFAULT_PORT, host: str = LOOPBACK_HOST,
                 extension_id: str = EXTENSION_ID, cfg: Path = None, logger=None) -> DaemonServer:
-    """Build the production server: token and pairing codes live in the config directory."""
+    """Build the production server: the signing key and pairing codes live in the config directory."""
     if not EXTENSION_ID_RE.match(extension_id):
         raise ValueError("invalid extension id")
-    ensure_token(cfg)
+    ensure_key(cfg)
     ctx = DaemonContext(
-        sessions_dir, TokenStore(cfg).get, {origin_for(extension_id)},
+        sessions_dir, KeyStore(cfg).get, {origin_for(extension_id)},
         pairing=PairingStore(cfg), logger=logger)
     return DaemonServer(ctx, host=host, port=port)
 
@@ -707,7 +865,7 @@ def start_background(cli: Path, sessions_dir: Path, port: int, extension_id: str
     flags = {"start_new_session": True} if os.name == "posix" else {
         "creationflags": getattr(subprocess, "DETACHED_PROCESS", 0)
         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
-    ensure_token(cfg)
+    ensure_key(cfg)
     subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,  # noqa: S603
                      stderr=subprocess.DEVNULL, env=dict(os.environ, **{CONFIG_DIR_ENV: str(cfg)}),
                      **flags)
@@ -720,14 +878,16 @@ def start_background(cli: Path, sessions_dir: Path, port: int, extension_id: str
 
 
 def request_stop(cfg: Path = None, wait: float = 5.0) -> bool:
-    """Ask the running daemon to stop (authenticated); True once it no longer answers."""
+    """Ask the running daemon to stop (signed request); True once it no longer answers."""
     state = load_state(cfg) or {}
     port = state.get("port")
-    if not (port and state.get("token") and probe(int(port))):
+    key = key_bytes(state.get(KEY_FIELD))
+    if not (port and key and probe(int(port))):
         return False
+    target = "/v1/shutdown"
     conn = http.client.HTTPConnection(LOOPBACK_HOST, int(port), timeout=5)
-    conn.request("POST", "/v1/shutdown", body=b"",
-                 headers={"Authorization": f"Bearer {state['token']}", LENGTH_HEADER: "0"})
+    conn.request("POST", target, body=b"",
+                 headers={**sign_headers(key, "POST", target), LENGTH_HEADER: "0"})
     conn.getresponse().read()
     conn.close()
     deadline = time.time() + wait
@@ -739,7 +899,7 @@ def request_stop(cfg: Path = None, wait: float = 5.0) -> bool:
 
 
 def status_info(cfg: Path = None) -> dict:
-    """What `daemon status` prints. The token is never part of it."""
+    """What `daemon status` prints. The key is never part of it."""
     cfg = cfg or config_dir()
     state = load_state(cfg) or {}
     path = cfg / STATE_FILE
@@ -747,5 +907,5 @@ def status_info(cfg: Path = None) -> dict:
     return {
         "running": daemon_running(cfg), "port": state.get("port"), "pid": state.get("pid"),
         STATE_SESSIONS_KEY: state.get(STATE_SESSIONS_KEY), "config_file": str(path), "config_mode": mode,
-        "token_set": bool(state.get("token")),
+        "key_set": bool(state.get(KEY_FIELD)),
     }

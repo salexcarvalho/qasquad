@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 PKG = Path(__file__).resolve().parents[1]
@@ -26,16 +27,21 @@ import qa_daemon  # noqa: E402
 import qa_session  # noqa: E402
 
 LOOPBACK = qa_daemon.LOOPBACK_HOST
-TOKEN = "t" * 64
+KEY = "ab" * 32
+OTHER_KEY = "cd" * 32
 EXT_ORIGIN = qa_daemon.origin_for(qa_daemon.EXTENSION_ID)
 EVIL_ORIGIN = "https://evil.example"
 SESSION_ID = "sample-login"
 AUTH = "Authorization"
+SIGNATURE = qa_daemon.SIGNATURE_HEADER
+PAIR_PATH = "/v1/pair"
+HEALTH_PATH = "/v1/health"
+REPLAY = "request nonce was already used"
 SESSIONS_PATH = "/v1/sessions"
 SUMS = qa_session.SUMS_FILE
 SHUTDOWN_PATH = "/v1/shutdown"
 HAR = qa_session.HAR_FILE
-PUT, POST, GET = "PUT", "POST", "GET"
+PUT, POST, GET, DELETE = "PUT", "POST", "GET", "DELETE"
 
 
 class Failure(Exception):
@@ -50,17 +56,18 @@ def check(condition, message):
 class Daemon:
     """A server on an ephemeral port plus helpers to talk to it."""
 
-    def __init__(self, token=TOKEN, cfg=None, max_upload=qa_daemon.MAX_UPLOAD_BYTES):
+    def __init__(self, key=KEY, cfg=None, max_upload=qa_daemon.MAX_UPLOAD_BYTES):
         self.tmp = Path(tempfile.mkdtemp(prefix="qa-daemon-test-"))
         self.sessions = self.tmp / "sessions"
         self.cfg = cfg or self.tmp / "config"
         self.pairing = qa_daemon.PairingStore(self.cfg)
         self.ctx = qa_daemon.DaemonContext(
-            self.sessions, lambda: token, {EXT_ORIGIN}, pairing=self.pairing, max_upload_bytes=max_upload)
+            self.sessions, lambda: key, {EXT_ORIGIN}, pairing=self.pairing, max_upload_bytes=max_upload)
         self.server = qa_daemon.DaemonServer(self.ctx, port=0)
         self.port = self.ctx.port
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
+        self.last = {}
 
     def __enter__(self):
         return self
@@ -73,23 +80,29 @@ class Daemon:
     def host(self):
         return f"{LOOPBACK}:{self.port}"
 
-    def request(self, method, path, body=b"", headers=None, token=TOKEN, origin=None, host=None,
-                content_length=None):
+    def request(self, method, path, body=b"", headers=None, key=KEY, origin=None, host=None,
+                content_length=None, signed_body=None, now=None, presigned=None):
+        """Send a request signed with `key` (None sends it unsigned). `signed_body` signs other bytes
+        than the ones sent, `now` shifts the timestamp and `presigned` replays a header set."""
         conn = http.client.HTTPConnection(LOOPBACK, self.port, timeout=10)
         conn.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
         conn.putheader("Host", self.host() if host is None else host)
-        if token:
-            conn.putheader(AUTH, f"Bearer {token}")
+        signed = presigned
+        if key and presigned is None:
+            signed = qa_daemon.sign_headers(bytes.fromhex(key), method, path, body if signed_body is None else signed_body, now=now)
+        for name, value in (signed or {}).items():
+            conn.putheader(name, value)
         if origin:
             conn.putheader("Origin", origin)
-        for key, value in (headers or {}).items():
-            conn.putheader(key, value)
+        for name, value in (headers or {}).items():
+            conn.putheader(name, value)
         conn.putheader("Content-Length", str(len(body) if content_length is None else content_length))
         conn.endheaders()
         if body:
             conn.send(body)
         reply = conn.getresponse()
         raw = reply.read()
+        self.last = {"signed": signed, "raw": raw, "status": reply.status}
         out = (reply.status, json.loads(raw) if raw else None, dict(reply.getheaders()))
         conn.close()
         return out
@@ -125,21 +138,27 @@ def upload(daemon, files, session_id=SESSION_ID, with_sums=True, finish=True):
 
 
 # ------------------------------------------------------------------ authentication and routing
-def test_request_without_token_is_401_and_hides_unknown_routes():
+def test_request_without_a_valid_signature_is_401_and_hides_unknown_routes():
     with Daemon() as d:
         for method, path in ((GET, SESSIONS_PATH), (POST, SESSIONS_PATH), (GET, "/v1/nothing"), (POST, SHUTDOWN_PATH)):
-            status, body, headers = d.request(method, path, token=None)
+            status, body, headers = d.request(method, path, key=None)
             check(status == 401, f"{method} {path} must be 401, got {status}")
-            check(headers.get("WWW-Authenticate") == "Bearer", "401 must advertise Bearer")
-        check(d.request(GET, SESSIONS_PATH, token="wrong" * 13)[0] == 401, "a wrong token must be 401")
-        check(d.request(GET, SESSIONS_PATH, token="t" * 63)[0] == 401, "a prefix of the token must be 401")
-        status, _b, _h = d.request(GET, SESSIONS_PATH, token=None, headers={AUTH: f"Basic {TOKEN}"})
-        check(status == 401, "another scheme must be 401")
-        check(d.request(GET, "/v1/nothing")[0] == 404, "unknown route with a token is 404")
+            check(headers.get("WWW-Authenticate") == qa_daemon.SIGNATURE_AUTH_SCHEME, "401 must advertise the scheme")
+            check(qa_daemon.RESPONSE_SIGNATURE_HEADER not in headers, "an unauthenticated reply is not signed")
+        check(d.request(GET, SESSIONS_PATH, key=OTHER_KEY)[0] == 401, "a signature made with another key must be 401")
+        raw_bearer = {AUTH: f"Bearer {KEY}"}
+        check(d.request(GET, SESSIONS_PATH, key=None, headers=raw_bearer)[0] == 401, "a raw Bearer key is no longer accepted")
+        forged = qa_daemon.sign_headers(bytes.fromhex(KEY), GET, SESSIONS_PATH)
+        forged[SIGNATURE] = forged[SIGNATURE][:-1] + ("0" if forged[SIGNATURE][-1] != "0" else "1")
+        check(d.request(GET, SESSIONS_PATH, key=None, presigned=forged)[0] == 401, "one wrong signature digit must be 401")
+        for missing in qa_daemon.SIGNING_HEADERS:
+            partial = {k: v for k, v in qa_daemon.sign_headers(bytes.fromhex(KEY), GET, SESSIONS_PATH).items() if k != missing}
+            check(d.request(GET, SESSIONS_PATH, key=None, presigned=partial)[0] == 401, f"missing {missing} must be 401")
+        check(d.request(GET, "/v1/nothing")[0] == 404, "unknown route with a valid signature is 404")
         check(d.request("PATCH", SESSIONS_PATH)[0] in (405, 501), "unsupported method must be refused")
 
 
-def test_token_is_compared_in_constant_time():
+def test_signatures_and_digests_are_compared_in_constant_time():
     calls = []
     real = qa_daemon.hmac.compare_digest
 
@@ -150,14 +169,72 @@ def test_token_is_compared_in_constant_time():
     qa_daemon.hmac.compare_digest = spy
     try:
         with Daemon() as d:
-            d.request(GET, SESSIONS_PATH, token="x" * 64)
-            d.request(GET, SESSIONS_PATH, token="short")
+            d.request(GET, SESSIONS_PATH, key=OTHER_KEY)
+            check(len(calls) >= 1, f"a bad signature must be compared with hmac.compare_digest, saw {calls}")
+            before = len(calls)
+            d.request(GET, SESSIONS_PATH)
+            check(len(calls) - before >= 2, f"a good signature and the body digest must be compared too, saw {calls}")
     finally:
         qa_daemon.hmac.compare_digest = real
-    check(len(calls) == 2, f"every token check must use hmac.compare_digest, saw {calls}")
 
 
-def test_valid_token_with_unknown_origin_is_403():
+def test_signature_is_bound_to_method_target_and_body():
+    with Daemon() as d:
+        check(d.json_post(SESSIONS_PATH, {"id": SESSION_ID})[0] == 201, "setup")
+        status, body, _h = d.request(PUT, f"{SESSIONS_PATH}/{SESSION_ID}/files/meta.json", b"tampered", signed_body=b"original")
+        check(status == 401 and "digest" in body["error"], f"an altered body must be 401: {status} {body}")
+        check(not (d.sessions / f".upload-{SESSION_ID}" / "meta.json").exists(), "an altered body must leave no file behind")
+        status, _b, _h = d.request(POST, f"{SESSIONS_PATH}/{SESSION_ID}/finish", b"{}", signed_body=b'{"force": true}')
+        check(status == 401, "an altered JSON body must be 401")
+        header_only = qa_daemon.sign_headers(bytes.fromhex(KEY), GET, SESSIONS_PATH)
+        check(d.request(GET, SESSIONS_PATH + "?x=1", key=None, presigned=header_only)[0] == 401, "an altered target must be 401")
+        check(d.request(DELETE, SESSIONS_PATH, key=None, presigned=header_only)[0] == 401, "an altered method must be 401")
+        chunk = f"{SESSIONS_PATH}/{SESSION_ID}/chunks/video?index=0"
+        moved = qa_daemon.sign_headers(bytes.fromhex(KEY), PUT, chunk.replace("index=0", "index=7"), b"x")
+        check(d.request(PUT, chunk, b"x", key=None, presigned=moved)[0] == 401, "a signed query cannot be changed")
+        check(d.request(GET, SESSIONS_PATH, headers={"Content-Length": "0"})[0] == 200, "an empty body signs the empty digest")
+        lie = qa_daemon.sign_headers(bytes.fromhex(KEY), GET, SESSIONS_PATH, b"claimed")
+        check(d.request(GET, SESSIONS_PATH, key=None, presigned=lie)[0] == 401, "a digest of another body for an empty request is 401")
+
+
+def test_timestamp_outside_the_window_is_401():
+    window = qa_daemon.SIGNATURE_WINDOW_SECONDS
+    with Daemon() as d:
+        for shift in (-(window + 30), window + 30):
+            status, body, _h = d.request(GET, SESSIONS_PATH, now=time.time() + shift)
+            check(status == 401 and "timestamp" in body["error"], f"shift {shift} must be 401: {status} {body}")
+        for shift in (-(window - 30), window - 30, 0):
+            check(d.request(GET, SESSIONS_PATH, now=time.time() + shift)[0] == 200, f"shift {shift} is inside the window")
+
+
+def test_replayed_nonce_is_401_even_with_a_valid_signature():
+    with Daemon() as d:
+        once = qa_daemon.sign_headers(bytes.fromhex(KEY), GET, SESSIONS_PATH)
+        check(d.request(GET, SESSIONS_PATH, key=None, presigned=once)[0] == 200, "the first use passes")
+        status, body, _h = d.request(GET, SESSIONS_PATH, key=None, presigned=once)
+        check(status == 401 and body["error"] == REPLAY, f"a replay must be 401: {status} {body}")
+        shutdown = qa_daemon.sign_headers(bytes.fromhex(KEY), POST, SHUTDOWN_PATH)
+        check(d.request(POST, SHUTDOWN_PATH, key=None, presigned=shutdown)[0] == 202, "setup: the capture works once")
+        d.thread.join(timeout=5)
+
+
+def test_replies_are_signed_with_the_request_nonce_and_exposed_to_the_extension():
+    with Daemon() as d:
+        key = bytes.fromhex(KEY)
+        for method, path, body, want in ((GET, SESSIONS_PATH, b"", 200), (GET, "/v1/nothing", b"", 404),
+                                         (POST, SESSIONS_PATH, b'{"id": "bad id"}', 400), (GET, HEALTH_PATH, b"", 200)):
+            status, _b, headers = d.request(method, path, body, origin=EXT_ORIGIN)
+            check(status == want, f"{method} {path}: {status}")
+            nonce = d.last["signed"][qa_daemon.NONCE_HEADER]
+            expected = qa_daemon.response_signature(key, nonce, status, qa_daemon.sha256_hex(d.last["raw"]))
+            check(headers.get(qa_daemon.RESPONSE_SIGNATURE_HEADER) == expected, f"{method} {path} reply signature")
+            check(headers.get("Access-Control-Expose-Headers") == qa_daemon.RESPONSE_SIGNATURE_HEADER, "the signature must be readable by the extension")
+        status, _b, headers = d.request(GET, HEALTH_PATH, key=None)
+        check(status == 200 and qa_daemon.RESPONSE_SIGNATURE_HEADER not in headers, "an unsigned health probe stays unsigned")
+        check(d.request(GET, HEALTH_PATH, key=OTHER_KEY)[0] == 401, "a health probe with a wrong signature is refused")
+
+
+def test_valid_signature_with_unknown_origin_is_403():
     with Daemon() as d:
         for origin in (EVIL_ORIGIN, "null", "chrome-extension://" + "a" * 32, "http://localhost:" + str(d.port)):
             status, _b, headers = d.request(GET, SESSIONS_PATH, origin=origin)
@@ -166,7 +243,7 @@ def test_valid_token_with_unknown_origin_is_403():
         status, body, headers = d.request(GET, SESSIONS_PATH, origin=EXT_ORIGIN)
         check(status == 200 and body == {"sessions": []}, f"the extension origin must pass: {status}")
         check(headers.get("Access-Control-Allow-Origin") == EXT_ORIGIN and headers.get("Vary") == "Origin", "CORS echo")
-        check(d.request(GET, SESSIONS_PATH)[0] == 200, "a request without Origin and a valid token passes")
+        check(d.request(GET, SESSIONS_PATH)[0] == 200, "a request without Origin and a valid signature passes")
 
 
 def test_host_other_than_loopback_is_403():
@@ -178,15 +255,16 @@ def test_host_other_than_loopback_is_403():
             check(d.request(GET, SESSIONS_PATH, host=host)[0] == 200, f"Host {host!r} must pass")
 
 
-def test_preflight_requires_a_known_origin_and_never_a_token():
+def test_preflight_requires_a_known_origin_and_never_a_signature():
     with Daemon() as d:
-        status, _b, headers = d.request("OPTIONS", SESSIONS_PATH, token=None, origin=EXT_ORIGIN,
+        status, _b, headers = d.request("OPTIONS", SESSIONS_PATH, key=None, origin=EXT_ORIGIN,
                                         headers={"Access-Control-Request-Private-Network": "true"})
         check(status == 204, f"preflight must be 204, got {status}")
-        check(AUTH in headers["Access-Control-Allow-Headers"], "Authorization must be allowed")
+        allowed = headers["Access-Control-Allow-Headers"]
+        check(all(name in allowed for name in qa_daemon.SIGNING_HEADERS) and AUTH not in allowed, "signing headers are allowed, Authorization is not")
         check(headers.get("Access-Control-Allow-Private-Network") == "true", "private network opt-in")
-        check(d.request("OPTIONS", SESSIONS_PATH, token=None, origin=EVIL_ORIGIN)[0] == 403, "unknown origin")
-        check(d.request("OPTIONS", SESSIONS_PATH, token=None)[0] == 403, "a preflight needs an origin")
+        check(d.request("OPTIONS", SESSIONS_PATH, key=None, origin=EVIL_ORIGIN)[0] == 403, "unknown origin")
+        check(d.request("OPTIONS", SESSIONS_PATH, key=None)[0] == 403, "a preflight needs an origin")
 
 
 def test_responses_are_not_cacheable():
@@ -194,7 +272,7 @@ def test_responses_are_not_cacheable():
         _s, _b, headers = d.request(GET, SESSIONS_PATH)
         check(headers.get("Cache-Control") == "no-store", "Cache-Control: no-store is required")
         check(headers.get("X-Content-Type-Options") == "nosniff", "nosniff is required")
-        _s, _b, health_headers = d.request(GET, "/v1/health", token=None)
+        _s, _b, health_headers = d.request(GET, HEALTH_PATH, key=None)
         check(health_headers.get("Cache-Control") == "no-store", "health is not cacheable either")
 
 
@@ -246,8 +324,11 @@ def test_short_body_is_400_and_leaves_no_partial_file():
     with Daemon() as d:
         d.json_post(SESSIONS_PATH, {"id": SESSION_ID})
         sock = socket.create_connection((LOOPBACK, d.port), timeout=10)
-        head = (f"PUT {SESSIONS_PATH}/{SESSION_ID}/files/meta.json HTTP/1.1\r\nHost: {d.host()}\r\n"
-                f"{AUTH}: Bearer {TOKEN}\r\nContent-Length: 50\r\n\r\nabc")
+        short_path = f"{SESSIONS_PATH}/{SESSION_ID}/files/meta.json"
+        short_headers = qa_daemon.sign_headers(bytes.fromhex(KEY), PUT, short_path, b"a" * 50)
+        lines = [f"PUT {short_path} HTTP/1.1", f"Host: {d.host()}"]
+        lines += [f"{k}: {v}" for k, v in short_headers.items()] + ["Content-Length: 50", "", "abc"]
+        head = "\r\n".join(lines)
         sock.sendall(head.encode("ascii"))
         sock.shutdown(socket.SHUT_WR)
         reply = sock.recv(4096).decode("latin-1")
@@ -265,7 +346,7 @@ def test_upload_budget_is_enforced():
 
 
 def test_bind_refuses_non_loopback_addresses():
-    ctx = qa_daemon.DaemonContext(Path(tempfile.mkdtemp()), lambda: TOKEN, set())
+    ctx = qa_daemon.DaemonContext(Path(tempfile.mkdtemp()), lambda: KEY, set())
     try:
         for host in ("0.0.0.0", "", "::", "192.168.1.10"):
             try:
@@ -365,84 +446,119 @@ def test_stale_uploads_are_purged():
         check((d.sessions / ".upload-new-one").exists(), "a fresh upload must stay")
 
 
-def test_shutdown_needs_the_token_and_stops_the_server():
+def test_shutdown_needs_a_signature_and_stops_the_server():
     with Daemon() as d:
-        check(d.request(POST, SHUTDOWN_PATH, token=None)[0] == 401, "shutdown needs the token")
-        check(d.request(POST, SHUTDOWN_PATH)[0] == 202, "shutdown with the token")
+        check(d.request(POST, SHUTDOWN_PATH, key=None)[0] == 401, "shutdown needs a signature")
+        check(d.request(POST, SHUTDOWN_PATH)[0] == 202, "shutdown with a signature")
         d.thread.join(timeout=5)
         check(not d.thread.is_alive(), "the server loop must end")
 
 
-# ------------------------------------------------------------------ pairing and token files
+# ------------------------------------------------------------------ pairing and key files
+def pair_request(code, nonce=None):
+    """What the extension sends: a nonce and a proof of the code, never the code."""
+    nonce = nonce or "0123456789abcdef" * 2
+    normalized = qa_daemon.normalize_code(code)
+    return {"client_nonce": nonce, "proof": qa_daemon.pair_client_proof(normalized, nonce)}
+
+
+def accept_pairing(code, request, reply):
+    """The extension side: check the daemon's proof of the code, then unwrap the key (None on failure)."""
+    normalized = qa_daemon.normalize_code(code)
+    wrapped = reply.get("wrapped_key", "")
+    expected = qa_daemon.pair_server_proof(normalized, request["client_nonce"], reply.get("server_nonce", ""), wrapped)
+    if reply.get("proof") != expected:
+        return None
+    pad = qa_daemon.pair_wrap_pad(normalized, request["client_nonce"], reply["server_nonce"])
+    return bytes(a ^ b for a, b in zip(bytes.fromhex(wrapped), pad)).hex()
+
+
 def test_pairing_code_is_single_use_expiring_and_limited():
     with tempfile.TemporaryDirectory() as tmp:
         cfg = Path(tmp)
         clock = [1000.0]
         store = qa_daemon.PairingStore(cfg, clock=lambda: clock[0])
         code = qa_daemon.create_pairing_code(cfg, now=clock[0])
-        text = (cfg / qa_daemon.PAIRING_FILE).read_text(encoding="utf-8")
-        check(code.replace("-", "") not in text, "the code must not be stored in clear")
+        check(len(qa_daemon.normalize_code(code)) == qa_daemon.PAIR_LENGTH and code.count("-") == 2, f"code shape: {code}")
         check(oct((cfg / qa_daemon.PAIRING_FILE).stat().st_mode & 0o777) == "0o600", "pairing file mode")
-        check(store.redeem(code.lower().replace("-", " ")), "case, dash and spaces must not matter")
-        check(not store.redeem(code), "a code works once")
+        request = pair_request(code.lower().replace("-", " "))
+        check(store.redeem(request["client_nonce"], request["proof"]) == qa_daemon.normalize_code(code),
+              "case, dash and spaces must not matter")
+        check(store.redeem(request["client_nonce"], request["proof"]) is None, "a code works once")
         code = qa_daemon.create_pairing_code(cfg, now=clock[0])
         clock[0] += qa_daemon.PAIR_TTL_SECONDS + 1
-        check(not store.redeem(code), "an expired code must fail")
+        request = pair_request(code)
+        check(store.redeem(request["client_nonce"], request["proof"]) is None, "an expired code must fail")
         check(not (cfg / qa_daemon.PAIRING_FILE).exists(), "an expired code is deleted")
         code = qa_daemon.create_pairing_code(cfg, now=clock[0])
+        wrong = pair_request("AAAA-AAAA-AAAA")
         for _ in range(qa_daemon.PAIR_MAX_ATTEMPTS):
-            check(not store.redeem("AAAA-AAAA"), "a wrong code must fail")
-        check(not store.redeem(code), "the code is burnt after too many wrong attempts")
+            check(store.redeem(wrong["client_nonce"], wrong["proof"]) is None, "a wrong proof must fail")
+        request = pair_request(code)
+        check(store.redeem(request["client_nonce"], request["proof"]) is None, "the code is burnt after too many wrong attempts")
 
 
-def test_pair_endpoint_needs_origin_and_returns_the_token_once():
+def test_pair_endpoint_needs_origin_and_never_sees_the_code_or_the_key_in_clear():
     with Daemon() as d:
         code = qa_daemon.create_pairing_code(d.cfg)
-        body = json.dumps({"code": code}).encode("utf-8")
-        status, _b, _h = d.request(POST, "/v1/pair", body, token=None)
-        check(status == 403, "pairing without an Origin must be 403")
-        status, _b, _h = d.request(POST, "/v1/pair", body, token=None, origin=EVIL_ORIGIN)
-        check(status == 403, "pairing from another origin must be 403")
-        status, reply, _h = d.request(POST, "/v1/pair", body, token=None, origin=EXT_ORIGIN)
-        check(status == 200 and reply == {"token": TOKEN}, f"pairing: {status} {reply}")
-        check(d.request(POST, "/v1/pair", body, token=None, origin=EXT_ORIGIN)[0] == 403, "the code is single use")
-        check(d.request(POST, "/v1/pair", b"{bad", token=None, origin=EXT_ORIGIN)[0] == 400, "bad JSON")
+        request = pair_request(code)
+        body = json.dumps(request).encode("utf-8")
+        check(qa_daemon.normalize_code(code).encode() not in body, "the request must not carry the code")
+        check(d.request(POST, PAIR_PATH, body, key=None)[0] == 403, "pairing without an Origin must be 403")
+        check(d.request(POST, PAIR_PATH, body, key=None, origin=EVIL_ORIGIN)[0] == 403, "pairing from another origin must be 403")
+        bad = json.dumps(pair_request("AAAA-AAAA-AAAA")).encode("utf-8")
+        check(d.request(POST, PAIR_PATH, bad, key=None, origin=EXT_ORIGIN)[0] == 403, "a wrong code proof must be 403")
+        status, reply, _h = d.request(POST, PAIR_PATH, body, key=None, origin=EXT_ORIGIN)
+        check(status == 200, f"pairing: {status} {reply}")
+        check(KEY not in d.last["raw"].decode("utf-8"), "the key must not travel in clear")
+        check(accept_pairing(code, request, reply) == KEY, "the extension side must recover the key")
+        other = dict(reply, proof="0" * 64)
+        check(accept_pairing(code, request, other) is None, "a reply without a valid proof is not accepted")
+        check(accept_pairing("BBBB-BBBB-BBBB", request, reply) is None, "a process that does not know the code cannot forge the proof")
+        check(d.request(POST, PAIR_PATH, body, key=None, origin=EXT_ORIGIN)[0] == 403, "the code is single use")
+        check(d.request(POST, PAIR_PATH, b"{bad", key=None, origin=EXT_ORIGIN)[0] == 400, "bad JSON")
+        check(d.request(POST, PAIR_PATH, b'{"code": "ABCD"}', key=None, origin=EXT_ORIGIN)[0] == 400, "the old body shape is refused")
 
 
-def test_token_file_is_private_and_rotation_applies_at_once():
+def test_key_file_is_private_and_rotation_applies_at_once():
     with tempfile.TemporaryDirectory() as tmp:
         cfg = Path(tmp) / "qa-squad"
-        token = qa_daemon.ensure_token(cfg)
-        check(len(token) == 64 and int(token, 16) >= 0, "256-bit hex token")
+        key = qa_daemon.ensure_key(cfg)
+        check(len(key) == 64 and int(key, 16) >= 0, "256-bit hex key")
         path = cfg / qa_daemon.STATE_FILE
         check(oct(path.stat().st_mode & 0o777) == "0o600", "daemon.json must be mode 0600")
         check(oct(cfg.stat().st_mode & 0o777) == "0o700", "the config folder must be mode 0700")
-        check(qa_daemon.ensure_token(cfg) == token, "the token must persist")
-        store = qa_daemon.TokenStore(cfg)
-        check(store.get() == token, "store reads the token")
+        check(qa_daemon.ensure_key(cfg) == key, "the key must persist")
+        store = qa_daemon.KeyStore(cfg)
+        check(store.get() == key, "store reads the key")
         os.chmod(path, 0o644)
-        check(qa_daemon.load_state(cfg)["token"] == token and oct(path.stat().st_mode & 0o777) == "0o600",
+        check(qa_daemon.load_state(cfg)[qa_daemon.KEY_FIELD] == key and oct(path.stat().st_mode & 0o777) == "0o600",
               "a loosened file is tightened when read")
-        rotated = qa_daemon.ensure_token(cfg, rotate=True)
-        check(rotated != token and store.get() == rotated, "rotation must apply without a restart")
+        rotated = qa_daemon.ensure_key(cfg, rotate=True)
+        check(rotated != key and store.get() == rotated, "rotation must apply without a restart")
+        check(qa_daemon.key_bytes("zz") == b"" and qa_daemon.key_bytes("ab" * 31) == b"", "a malformed key is no key")
 
 
-def test_cli_status_and_token_never_leak_the_token_in_status():
+def test_cli_status_and_key_never_print_the_key():
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(os.environ, QA_SQUAD_CONFIG_DIR=str(Path(tmp) / "cfg"), CLAUDE_PROJECT_DIR=tmp)
 
         def cli(*args):
             return subprocess.run([sys.executable, str(CLI), "daemon", *args], env=env, text=True, capture_output=True)
 
-        token = cli("token").stdout.strip()
-        check(len(token) == 64, "daemon token prints the token")
+        first = cli("key")
+        check(first.returncode == 0, f"daemon key: {first.stderr}")
+        key = qa_daemon.load_state(Path(tmp) / "cfg")[qa_daemon.KEY_FIELD]
+        check(key not in first.stdout + first.stderr, "daemon key must not print the key")
         status = cli("status")
         check(status.returncode == 1 and "stopped" in status.stdout, f"status when stopped: {status.stdout}")
-        check(token not in status.stdout + status.stderr and token not in cli("status", "--json").stdout,
-              "status must never print the token")
+        check(key not in status.stdout + status.stderr and key not in cli("status", "--json").stdout,
+              "status must never print the key")
         check("0o600" in status.stdout, "status reports the file mode")
-        check(cli("token", "--rotate").stdout.strip() != token, "rotate prints a new token")
-        check(len(cli("token", "--pair").stdout.strip()) == 9, "pair prints an 8 character code")
+        rotated = cli("key", "--rotate")
+        new_key = qa_daemon.load_state(Path(tmp) / "cfg")[qa_daemon.KEY_FIELD]
+        check(new_key != key and new_key not in rotated.stdout + rotated.stderr, "rotate replaces the key without printing it")
+        check(len(cli("key", "--pair").stdout.strip()) == 14, "pair prints a 12 character code")
         check("not running" in cli("stop").stdout, "stop when stopped")
 
 
@@ -458,7 +574,7 @@ def test_start_and_stop_through_the_cli():
             check(started.returncode == 0 and "running" in started.stdout and "pairing code" in started.stdout,
                   f"start: {started.stdout} {started.stderr}")
             state = json.loads((Path(tmp) / "cfg" / qa_daemon.STATE_FILE).read_text(encoding="utf-8"))
-            check(state["token"] not in started.stdout, "start must not print the token")
+            check(state[qa_daemon.KEY_FIELD] not in started.stdout, "start must not print the key")
             check(qa_daemon.probe(state["port"]), "the daemon must answer")
             check(cli("start", "--port", "0").stdout.startswith("daemon already running"), "start is idempotent")
         finally:

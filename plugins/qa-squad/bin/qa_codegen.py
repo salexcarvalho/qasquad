@@ -26,10 +26,14 @@ MASKED = "<masked>"
 OP_EXPECT_URL = "expect_url"
 NO_LOCATOR = "a step has no usable locator"
 ENV_PREFIX = "QA_"
+MAX_VIEWPORT = 100000
+VIEWPORT_ERROR = "setViewport width/height must be positive integers"
 
 TESTID_RE = re.compile(r"""^\[data-testid=(?:"([^"]*)"|'([^']*)'|([^\]"']+))\]$""")
 FAKER_RE = re.compile(r"^\{\{faker\.([A-Za-z]+)\.([A-Za-z]+)\}\}$")
 SLUG_RE = re.compile(r"[^A-Za-z0-9]+")
+SESSION_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+ROBOT_BREAKS_RE = re.compile(r"\r\n|[\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 
 QUIET_OPS = frozenset({"note", "assert", OP_EXPECT_URL, "viewport"})
 INTERACTIVE = frozenset({"click", "doubleClick", "change", "keyDown", "hover"})
@@ -71,9 +75,27 @@ def env_name(field: str) -> str:
     return ENV_PREFIX + slug(field).upper()
 
 
+def _text_or_none(value):
+    """Session data is untrusted: anything emitted into code is a string first."""
+    return None if value is None else str(value)
+
+
+def _positive_int(value) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 < value < MAX_VIEWPORT:
+        raise CodegenError(VIEWPORT_ERROR)
+    return value
+
+
+def _url_of(step: dict) -> str:
+    url = step.get("url")
+    if not isinstance(url, str):
+        raise CodegenError("a navigate step needs a string url")
+    return url
+
+
 def locator_of(step: dict) -> dict:
     """The locator alternatives of a step, as plain data."""
-    loc = {"role": step.get("role"), "name": step.get("name"),
+    loc = {"role": _text_or_none(step.get("role")), "name": _text_or_none(step.get("name")),
            "testid": None, "css": None, "xpath": None}
     for alternative in step.get("selectors") or []:
         first = alternative[0] if isinstance(alternative, list) and len(alternative) == 1 else None
@@ -137,7 +159,7 @@ def _assertion_actions(step: dict, previous: list) -> list:
             continue
         elif kind in ("url", "title", "text", "element_visible"):
             out.append({"op": "assert", "kind": kind, "expected": str(expected),
-                        "selector": assertion.get("selector")})
+                        "selector": _text_or_none(assertion.get("selector"))})
         else:
             out.append({"op": "note", "text": f"assertion {kind} is not generated for this framework"})
     return out
@@ -146,11 +168,12 @@ def _assertion_actions(step: dict, previous: list) -> list:
 def _step_actions(step: dict, plan: list, faker_used: set) -> list:
     kind = step.get("type")
     if kind == "setViewport":
-        return [{"op": "viewport", "width": step.get("width"), "height": step.get("height")}]
+        return [{"op": "viewport", "width": _positive_int(step.get("width")),
+                 "height": _positive_int(step.get("height"))}]
     if kind == "navigate":
         last = next((a for a in reversed(plan) if a["op"] not in QUIET_OPS), None)
         consequence = last is not None and last["op"] != "goto"
-        return [{"op": OP_EXPECT_URL if consequence else "goto", "url": step.get("url")}]
+        return [{"op": OP_EXPECT_URL if consequence else "goto", "url": _url_of(step)}]
     if kind == "customStep":
         name = step.get("name")
         return [] if name == "submit" else [{"op": "note", "text": f"custom step '{name}' is not generated"}]
@@ -174,7 +197,9 @@ def build_plan(session: dict) -> dict:
         raise CodegenError("the session has no navigate step to start from")
     env = sorted({a["value"]["var"] for a in plan if a.get("value", {}).get("kind") == "env"})
     meta = session["meta"]
-    return {"id": meta["id"], "title": meta["title"], "actions": plan, "env": env,
+    if SESSION_ID_RE.fullmatch(str(meta["id"])) is None:
+        raise CodegenError("the session id has characters that are not allowed in a generated file")
+    return {"id": meta["id"], "title": str(meta["title"]), "actions": plan, "env": env,
             "faker": sorted(faker_used), "base_url": next(a["url"] for a in plan if a["op"] == "goto")}
 
 
@@ -183,8 +208,13 @@ def js(text) -> str:
     return json.dumps(str(text))
 
 
+def printable(text) -> str:
+    """Replace control and invisible characters (bidi marks, line separators) by a space."""
+    return "".join(c if c.isprintable() else " " for c in str(text))
+
+
 def one_line(text) -> str:
-    return " ".join(str(text).split())
+    return " ".join(printable(text).split())
 
 
 def xpath_literal(text: str) -> str:
@@ -462,9 +492,16 @@ def emit_selenium(plan: dict) -> str:
 # ------------------------------------------------------------------------------ Robot Framework
 def rb_arg(text) -> str:
     """Escape a value for a Robot Framework argument cell."""
-    value = str(text).replace("\\", "\\\\").replace("\n", "\\n").replace("\t", " ")
-    value = re.sub(r"([$@&%])\{", r"\\\1{", value)
-    return re.sub(r" {2,}", " ", value)
+    value = ROBOT_BREAKS_RE.sub(lambda _m: "\\n", str(text).replace("\\", "\\\\"))
+    value = re.sub(r"([$@&%])\{", r"\\\1{", printable(value))
+    value = re.sub(r" {2,}", " ", value)
+    return "\\" + value if value.startswith("#") else value
+
+
+def rb_test_name(title) -> str:
+    """A test name must not start a section (`*`), a comment (`#`) or a pipe-separated row."""
+    name = rb_arg(one_line(title)) or "Recorded flow"
+    return "\\" + name if name[0] in "*|" else name
 
 
 def rb_locator(loc: dict) -> str:
@@ -537,7 +574,7 @@ def emit_robot(plan: dict) -> str:
     out += ["*** Settings ***", "Library    SeleniumLibrary"]
     if plan["faker"]:
         out += ["Library    FakerLibrary"]
-    out += ["", "*** Test Cases ***", rb_arg(one_line(plan["title"]))]
+    out += ["", "*** Test Cases ***", rb_test_name(plan["title"])]
     state = {"opened": False}
     for action in plan["actions"]:
         out += rb_lines(action, state)

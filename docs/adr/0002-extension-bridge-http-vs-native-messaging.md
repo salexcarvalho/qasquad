@@ -1,6 +1,7 @@
-# 0002. Extension bridge: loopback HTTP daemon with token
+# 0002. Extension bridge: loopback HTTP daemon with token (see ADR 0008 for the signing amendment)
 
-Status: Accepted (recommended default, revisable)
+Status: Accepted (recommended default, revisable). The authentication part is amended by
+[ADR 0008](0008-signed-requests-to-the-daemon.md): signed requests replace the Bearer token.
 
 ## Context
 

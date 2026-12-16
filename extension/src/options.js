@@ -1,7 +1,7 @@
 /*
  * Options page: pair the extension with the local daemon and choose what happens to a finished
- * recording. The pairing code is exchanged once for the daemon token, which is kept in
- * chrome.storage.local (never in a page-readable place).
+ * recording. The pairing code is turned once into the signing key (the code itself is never sent),
+ * which is kept in chrome.storage.local (never in a page-readable place) and never leaves it.
  */
 (function () {
   "use strict";
@@ -30,7 +30,7 @@
     const settings = await bridge.loadSettings(chrome.storage.local);
     $("mode").value = settings.mode;
     $("port").value = String(settings.port);
-    $("state").textContent = settings.token ? t("statePaired") : t("stateNotPaired");
+    $("state").textContent = settings.key ? t("statePaired") : t("stateNotPaired");
   }
 
   async function onPair() {
@@ -41,8 +41,8 @@
       return;
     }
     try {
-      const token = await bridge.createClient({ port }).pair($("code").value);
-      await bridge.saveSettings(chrome.storage.local, { port, token, mode: "daemon" });
+      const key = await bridge.createClient({ port }).pair($("code").value);
+      await bridge.saveSettings(chrome.storage.local, { port, key, mode: "daemon" });
       $("code").value = "";
       say("msgPaired", [], "ok");
     } catch (error) {
@@ -58,14 +58,17 @@
       say("errPort");
       return;
     }
-    const up = await bridge.createClient({ port }).health();
-    if (up) say("msgDaemonUp", [], "ok");
+    const settings = await bridge.loadSettings(chrome.storage.local);
+    const state = await bridge.createClient({ port, key: settings.key }).check();
+    if (state === "verified") say("msgDaemonVerified", [], "ok");
+    else if (state === "unverified") say("msgDaemonUp", [], "ok");
+    else if (state === "untrusted") say("msgDaemonUntrusted");
     else say("msgDaemonDown");
   }
 
   async function onForget() {
     const settings = await bridge.loadSettings(chrome.storage.local);
-    await bridge.saveSettings(chrome.storage.local, { ...settings, token: "", mode: "zip" });
+    await bridge.saveSettings(chrome.storage.local, { ...settings, key: "", mode: "zip" });
     say("msgForgotten", [], "ok");
     await render();
   }
