@@ -31,6 +31,9 @@ import qa_scope  # noqa: E402  (sibling module: story parsing, scope resolution,
 import qa_session  # noqa: E402  (sibling module: recorded sessions)
 import qa_daemon  # noqa: E402  (sibling module: local session daemon)
 import qa_codegen  # noqa: E402  (sibling module: test generators)
+import qa_suite  # noqa: E402  (sibling module: test suites)
+import qa_run  # noqa: E402  (sibling module: suite execution)
+import qa_ci  # noqa: E402  (sibling module: CI templates)
 from qa_redact import sanitize_text  # noqa: E402  (shared secret patterns)
 
 ROOT = Path(os.environ.get("CLAUDE_PROJECT_DIR", Path.cwd())).resolve()
@@ -41,6 +44,7 @@ FIND = QA / "findings"
 REPORTS = QA / "reports"
 EVIDENCE = QA / "evidence"
 SESSIONS = QA / "sessions"
+SUITES = QA / "suites"
 STATE = QA / "run-state.json"
 CONFIG = QA / "config.json"
 DECLARED_EMPTY = QA / "declared-empty.json"
@@ -1175,11 +1179,9 @@ def scenario_dir_name(scenario_id: str) -> str:
     Scenario IDs may contain characters that are unsafe or ambiguous as a
     directory name (':', '/', spaces). The same scenario ID always maps to the
     same folder name, and the trailing hash keeps two different IDs that
-    sanitize to the same prefix from colliding.
+    sanitize to the same prefix from colliding. Shared with `qa-cli run`.
     """
-    safe = re.sub(r"[^a-zA-Z0-9._-]+", "_", scenario_id)[:120]
-    digest = hashlib.sha1(scenario_id.encode("utf-8")).hexdigest()[:8]
-    return f"{safe}-{digest}"
+    return qa_run.scenario_dir_name(scenario_id)
 
 
 def scenario_metadata(scenario_id: str) -> dict:
@@ -2395,6 +2397,114 @@ def daemon_key(args) -> int:
     return 0
 
 
+# ------------------------------------------------------------------------------ suites, run, CI
+def _suite_error(exc: Exception) -> int:
+    print(f"suite: {exc}", file=sys.stderr)
+    return 2
+
+
+def suite_create(args) -> int:
+    try:
+        doc = qa_suite.create(ROOT, SUITES, args.slug, args.title, args.description, args.tag)
+    except qa_suite.SuiteError as exc:
+        return _suite_error(exc)
+    print(f"created:{doc['slug']}")
+    return 0
+
+
+def suite_add(args) -> int:
+    try:
+        doc = qa_suite.add_entry(ROOT, SUITES, SESSIONS, args.slug, args.session, args.test, args.tag)
+    except qa_suite.SuiteError as exc:
+        return _suite_error(exc)
+    print(f"added:{doc['slug']}:{len(doc['entries'])} entries")
+    return 0
+
+
+def suite_list(args) -> int:
+    try:
+        rows = qa_suite.list_suites(ROOT, SUITES)
+    except qa_suite.SuiteError as exc:
+        return _suite_error(exc)
+    if args.tag:
+        rows = [r for r in rows if args.tag in r.get("tags", [])]
+    if args.json:
+        print(json.dumps({"suites": rows, "total": len(rows)}, indent=2, ensure_ascii=False))
+    elif rows:
+        shown = [{**r, "tags": ",".join(r.get("tags", [])), "title": r.get("title", r.get("error", ""))} for r in rows]
+        print(qa_session.format_table(shown, ["slug", "title", "tags", "sessions", "tests"]))
+    else:
+        print("No suites. Use 'qa-cli suite create <name>'.")
+    return 0
+
+
+def suite_show(args) -> int:
+    try:
+        doc = qa_suite.load(ROOT, SUITES, args.slug)
+    except qa_suite.SuiteError as exc:
+        return _suite_error(exc)
+    if args.json:
+        print(json.dumps(doc, indent=2, ensure_ascii=False))
+        return 0
+    print(f"{doc['slug']}: {doc['title']} [{','.join(doc['tags'])}]")
+    for entry in doc["entries"]:
+        label = entry.get("ref") or entry.get("path")
+        extra = f" [{','.join(entry['tags'])}]" if entry.get("tags") else ""
+        print(f"- {entry['kind']}: {label}{extra}")
+    return 0
+
+
+def suite_remove(args) -> int:
+    try:
+        if args.delete_suite:
+            qa_suite.delete(ROOT, SUITES, args.slug)
+            print(f"deleted:{args.slug}")
+        else:
+            doc = qa_suite.remove_entry(ROOT, SUITES, args.slug, args.session, args.test)
+            print(f"removed:{doc['slug']}:{len(doc['entries'])} entries")
+    except qa_suite.SuiteError as exc:
+        return _suite_error(exc)
+    return 0
+
+
+def run_cmd(args) -> int:
+    base_url = args.base_url or os.environ.get("QA_BASE_URL") or None
+    options = qa_run.RunOptions(
+        tag=args.tag, base_url=base_url, video=args.video, trace=args.trace,
+        retries=args.retries, workers=args.workers, timeout=args.timeout)
+    scope = active_scope() or qa_scope.full_scope()
+    meta = {
+        "project": ROOT.name, "scope": scope, "scope_ids": active_scope_ids(),
+        "branch": git_value(["rev-parse", "--abbrev-ref", "HEAD"]), "commit": git_value(["rev-parse", "HEAD"]),
+    }
+    try:
+        suite = qa_suite.load(ROOT, SUITES, args.suite)
+        result = qa_run.run_suite(ROOT, suite, SESSIONS, DOCS_EXECUTIONS, options, meta)
+    except qa_suite.SuiteError as exc:
+        return _suite_error(exc)
+    except qa_run.RunError as exc:
+        print(f"run failed: {exc}", file=sys.stderr)
+        return exc.code
+    print(qa_run.summary_line(result, suite["slug"]))
+    qa_run.report_failures(result)
+    return result["exit_code"]
+
+
+def ci_template_github(args) -> int:
+    version = args.qasquad_version or json.loads(
+        (Path(__file__).resolve().parent.parent / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+    try:
+        text = qa_ci.render(args.suite, version, args.node_version, args.python_version)
+        if args.out == "-":
+            sys.stdout.write(text)
+            return 0
+        target = qa_ci.write(ROOT, text, args.out, args.force)
+    except qa_suite.SuiteError as exc:
+        return _suite_error(exc)
+    print(target.relative_to(ROOT).as_posix())
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Claude Code QA coverage state CLI")
     sp = p.add_subparsers(dest="cmd", required=True)
@@ -2665,6 +2775,62 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--rotate", action="store_true", help="replace the key (the extension must pair again)")
     s.add_argument("--pair", action="store_true", help="print a new single-use pairing code")
     s.set_defaults(fn=daemon_key)
+
+    q = sp.add_parser("suite", help="named lists of recorded sessions and generated tests (.qa/suites)")
+    us = q.add_subparsers(dest="suite_cmd", required=True)
+
+    s = us.add_parser("create", help="create an empty suite")
+    s.add_argument("slug", help="lowercase letters, digits and hyphens")
+    s.add_argument("--title")
+    s.add_argument("--description")
+    s.add_argument("--tag", action="append", help="suite tag (repeatable)")
+    s.set_defaults(fn=suite_create)
+
+    s = us.add_parser("add", help="add a recorded session or a committed generated test to a suite")
+    s.add_argument("slug")
+    s.add_argument("session", nargs="?", help="session id (see 'session list')")
+    s.add_argument("--test", help="project-relative path of a Playwright test, e.g. tests/qa-recorded/login.spec.js")
+    s.add_argument("--tag", action="append", help="entry tag (repeatable)")
+    s.set_defaults(fn=suite_add)
+
+    s = us.add_parser("list", help="list the suites")
+    s.add_argument("--tag")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=suite_list)
+
+    s = us.add_parser("show", help="show one suite and its entries")
+    s.add_argument("slug")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=suite_show)
+
+    s = us.add_parser("remove", help="remove an entry from a suite, or the whole suite with --delete-suite")
+    s.add_argument("slug")
+    s.add_argument("session", nargs="?")
+    s.add_argument("--test")
+    s.add_argument("--delete-suite", action="store_true", help="delete the suite file itself")
+    s.set_defaults(fn=suite_remove)
+
+    q = sp.add_parser("run", help="run a suite with the project's Playwright Test and write docs/qa/executions/<id>")
+    q.add_argument("suite")
+    q.add_argument("--tag", help="run only entries tagged with this tag (own or suite tags)")
+    q.add_argument("--base-url", help="Playwright baseURL; defaults to the QA_BASE_URL environment variable")
+    q.add_argument("--video", choices=qa_run.ARTIFACT_MODES, default="retain-on-failure")
+    q.add_argument("--trace", choices=qa_run.ARTIFACT_MODES, default="retain-on-failure")
+    q.add_argument("--retries", type=int, default=0)
+    q.add_argument("--workers", type=int, default=1)
+    q.add_argument("--timeout", type=int, default=qa_run.DEFAULT_TIMEOUT, help="seconds for the whole run")
+    q.set_defaults(fn=run_cmd)
+
+    q = sp.add_parser("ci-template", help="generate a CI workflow for the target project")
+    cs = q.add_subparsers(dest="ci_cmd", required=True)
+    s = cs.add_parser("github", help="write .github/workflows/qa-squad-e2e.yml")
+    s.add_argument("--suite", default="smoke", help="suite the workflow runs (default: %(default)s)")
+    s.add_argument("--out", help="file to write (default .github/workflows/qa-squad-e2e.yml); '-' prints to stdout")
+    s.add_argument("--force", action="store_true", help="overwrite an existing file")
+    s.add_argument("--qasquad-version", help="npm version of @salexcarvalho/qasquad to pin (default: this plugin's)")
+    s.add_argument("--node-version", default="20")
+    s.add_argument("--python-version", default="3.12")
+    s.set_defaults(fn=ci_template_github)
     return p
 
 

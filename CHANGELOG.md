@@ -5,6 +5,22 @@ All notable changes to this project will be documented here.
 ## [Unreleased]
 
 ### Added
+- Recorder suites, runs and CI template (roadmap Phase 3, slice 3a; spec
+  `docs/specs/005-recorder-suites-and-runs/` covers slices 3a to 3c):
+  - `qa-cli suite create|add|list|show|remove` (new `qa_suite.py`): `.qa/suites/<slug>.json`
+    (schema `qa-squad/suite/1`) with recorded sessions and committed generated tests, tags, slug
+    checked with `fullmatch`, project-confined paths and no symbolic links.
+  - `qa-cli run <suite>` (new `qa_run.py`): generates the Playwright tests of the sessions and runs
+    them with the project's own Playwright Test (`npx --no-install`, JSON reporter, never installs
+    anything; exit code 3 when `npx` or Playwright is missing). Writes
+    `docs/qa/executions/<id>/` with `execution.json`, `manifest.json` (`qa-squad/manifest/1`,
+    read by `qa_artifact_report.py`), per-item `result.json`, the generated tests, video and trace
+    paths and one Finding per failed test. See ADR 0009.
+  - `qa-cli ci-template github` (new `qa_ci.py`): `.github/workflows/qa-squad-e2e.yml` for the
+    target project, with actions pinned to a commit, `contents: read`, no secret value and an upload
+    of the executions.
+  - JSON Schemas `suite-1` and `manifest-1` under `docs/schemas/` (copies in the plugin).
+  - Tests `tests/test_suite.py`, `tests/test_run.py`, `tests/test_ci_template.py`.
 - Recorder AI bridge (roadmap Phase 2; the 0.9.0 version bump is not part of this change):
   - `qa-cli daemon start|stop|status|key` (new `qa_daemon.py`, Python standard library): a local
     HTTP daemon bound to 127.0.0.1 only, with a random 256-bit signing key in

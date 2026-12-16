@@ -16,5 +16,6 @@ recommended without a spike or a debate; it can be revisited when new evidence a
 | [0006](0006-editing-ui-served-by-daemon.md) | Editing UI served by the local daemon | Accepted (recommended default, revisable) |
 | [0007](0007-video-optional-in-phase-1.md) | Session video is optional in Phase 1 | Accepted (recommended default, revisable) |
 | [0008](0008-signed-requests-to-the-daemon.md) | Signed requests: the extension authenticates the daemon (amends 0002) | Accepted (security review decision) |
+| [0009](0009-run-uses-the-projects-playwright.md) | `qa-cli run` uses the project's Playwright and keeps its own record | Accepted (recommended default, revisable) |
 
 Context: [docs/specs/001-recorder-roadmap](../specs/001-recorder-roadmap/roadmap.md).

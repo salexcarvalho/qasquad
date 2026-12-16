@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/salexcarvalho/qasquad/schemas/qa-squad/manifest/1",
+  "title": "qa-squad execution manifest, version 1",
+  "description": "Schemas for the files of docs/qa/executions/<id>/: execution.json ($defs/execution) and manifest.json ($defs/manifest). Written by 'qa-cli execution-finish' and by 'qa-cli run'. Only the fields every consumer relies on are required; other fields are allowed.",
+  "$defs": {
+    "schemaId": {
+      "const": "qa-squad/manifest/1"
+    },
+    "stringList": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "scope": {
+      "type": "object",
+      "required": ["type", "id"],
+      "properties": {
+        "type": { "type": "string", "minLength": 1 },
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" }
+      }
+    },
+    "execution": {
+      "type": "object",
+      "required": ["execution_id", "scope", "project", "branch", "commit", "environment", "base_url", "started_at", "finished_at", "executor", "test_framework", "browser", "browser_version", "status"],
+      "properties": {
+        "execution_id": { "type": "string", "pattern": "^exec-[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$" },
+        "scope": { "$ref": "#/$defs/scope" },
+        "project": { "type": "string" },
+        "branch": { "type": "string" },
+        "commit": { "type": "string" },
+        "environment": { "type": "object" },
+        "base_url": { "type": "string" },
+        "started_at": { "type": "string", "minLength": 1 },
+        "finished_at": { "type": ["string", "null"] },
+        "executor": { "type": "string" },
+        "test_framework": { "type": "string" },
+        "browser": { "type": "string" },
+        "browser_version": { "type": "string" },
+        "status": { "type": "string", "minLength": 1 },
+        "suite": { "type": "string" },
+        "counts": { "type": "object" },
+        "runner": { "type": "object" }
+      }
+    },
+    "item": {
+      "type": "object",
+      "required": ["id", "category", "label", "status", "evidence", "finding_ids"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "category": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string" },
+        "label": { "type": "string" },
+        "status": { "enum": ["PASS", "FAIL", "BLOCKED", "NOT_EXECUTED", "NOT_APPLICABLE"] },
+        "steps": { "$ref": "#/$defs/stringList" },
+        "actual": { "type": "string" },
+        "evidence": { "$ref": "#/$defs/stringList" },
+        "finding_ids": { "$ref": "#/$defs/stringList" }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": ["id", "title", "severity"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "severity": { "enum": ["critical", "high", "medium", "low"] },
+        "severity_code": { "enum": ["P0", "P1", "P2", "P3"] },
+        "category": { "type": "string" },
+        "evidence": { "$ref": "#/$defs/stringList" }
+      }
+    },
+    "manifest": {
+      "type": "object",
+      "required": ["schema", "generated_at", "execution", "scope", "items", "findings", "bugs"],
+      "properties": {
+        "schema": { "$ref": "#/$defs/schemaId" },
+        "generated_at": { "type": "string", "minLength": 1 },
+        "execution": { "$ref": "#/$defs/execution" },
+        "scope": { "$ref": "#/$defs/scope" },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/item" } },
+        "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+        "bugs": { "type": "array" }
+      }
+    }
+  }
+}
