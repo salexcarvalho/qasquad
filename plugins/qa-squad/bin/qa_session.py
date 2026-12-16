@@ -18,6 +18,7 @@ import shutil
 import tempfile
 import zipfile
 from pathlib import Path
+from urllib.parse import unquote_plus, urlsplit
 
 import qa_jsonschema
 import qa_redact
@@ -247,8 +248,33 @@ def _video_errors(root: Path, meta: dict, steps: list) -> list:
     return errors
 
 
+def symlink_errors(root: Path) -> list:
+    """One error per symbolic link inside a session folder (files and folders alike)."""
+    errors = []
+    for current, dirs, files in os.walk(root, followlinks=False):
+        for entry in sorted(dirs + files):
+            path = Path(current) / entry
+            if path.is_symlink():
+                errors.append(f"{path.relative_to(root).as_posix()}: symbolic links are not allowed in a session")
+    return errors
+
+
+def is_contained_file(root: Path, path: Path) -> bool:
+    """True for a regular file that is not a symlink and resolves inside `root`."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        path.resolve().relative_to(root.resolve())
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def validate_session(root: Path, require_checksums: bool = False) -> list:
     """Return every problem found in a session folder; an empty list means valid."""
+    links = symlink_errors(root)
+    if links:
+        return links
     schema = load_schema()
     errors: list = []
     meta = read_json(root / META_FILE, META_FILE, errors)
@@ -319,18 +345,38 @@ def _header_findings(headers, where: str) -> list:
     return out
 
 
-def _query_findings(url: str, where: str, query_list) -> list:
+def _url_query_pairs(url, query_list) -> list:
     pairs = [(q.get("name"), q.get("value")) for q in (query_list or []) if isinstance(q, dict)]
     if isinstance(url, str) and "?" in url:
         query = url.split("?", 1)[1].split("#", 1)[0]
         for part in query.split("&"):
             name, _, value = part.partition("=")
             pairs.append((name, value))
+    return pairs
+
+
+def _query_findings(url, where: str, query_list, file: str = HAR_FILE) -> list:
     return [
-        _finding(HAR_FILE, f"{where}.query", "unredacted-query-parameter")
-        for name, value in pairs
-        if is_sensitive_query_name(name) and not is_safe_value(value)
+        _finding(file, f"{where}.query", "unredacted-query-parameter")
+        for name, value in _url_query_pairs(url, query_list)
+        if is_sensitive_query_name(unquote_plus(str(name or "")))
+        and not is_safe_value(unquote_plus(str(value or "")))
     ]
+
+
+def _userinfo_findings(url, where: str, file: str) -> list:
+    """Flag `scheme://user:pass@host` URLs: the credentials sit in the authority part."""
+    if not isinstance(url, str):
+        return []
+    try:
+        netloc = urlsplit(url).netloc
+    except ValueError:
+        return []
+    return [_finding(file, where, "url-userinfo")] if "@" in netloc else []
+
+
+def _url_findings(url, where: str, file: str, query_list=None) -> list:
+    return _query_findings(url, where, query_list, file) + _userinfo_findings(url, where, file)
 
 
 def _walk_body(node, where: str) -> list:
@@ -364,7 +410,7 @@ def _har_entry_findings(entry: dict, index: int) -> list:
     request, response = entry.get("request") or {}, entry.get("response") or {}
     out = _header_findings(request.get("headers"), f"{where}.request")
     out += _header_findings(response.get("headers"), f"{where}.response")
-    out += _query_findings(request.get("url"), f"{where}.request", request.get("queryString"))
+    out += _url_findings(request.get("url"), f"{where}.request", HAR_FILE, request.get("queryString"))
     for side, node in (("request", request), ("response", response)):
         if any(isinstance(c, dict) and not is_safe_value(c.get("value")) for c in node.get("cookies") or []):
             out.append(_finding(HAR_FILE, f"{where}.{side}", "unredacted-cookie"))
@@ -373,15 +419,20 @@ def _har_entry_findings(entry: dict, index: int) -> list:
     return out
 
 
+def _field_hint_text(step: dict) -> str:
+    selectors = [s for group in step.get("selectors") or [] if isinstance(group, list)
+                 for s in group if isinstance(s, str)]
+    return " ".join([str(step.get("name") or "")] + selectors).lower()
+
+
 def _step_value_findings(step: dict, index: int) -> list:
     where = f"steps[{index}]"
     value = step.get("value")
     out = [_finding(STEPS_FILE, where, rule) for rule in text_rules(value)]
+    out += _url_findings(step.get("url"), where, STEPS_FILE)
     if step.get("masked") is True and value != MASKED:
         out.append(_finding(STEPS_FILE, where, "masked-step-with-value"))
-    hint_text = " ".join([str(step.get("name") or "")] + [
-        s for group in step.get("selectors") or [] if isinstance(group, list) for s in group if isinstance(s, str)
-    ]).lower()
+    hint_text = _field_hint_text(step)
     typed = step.get("type") == "change" and isinstance(value, str) and value != MASKED
     if typed and ("type=password" in hint_text or any(h in hint_text for h in SENSITIVE_FIELD_HINTS)):
         out.append(_finding(STEPS_FILE, where, "sensitive-field-value"))
@@ -394,7 +445,7 @@ def _console_findings(number: int, entry: dict) -> list:
     for field in ("text", "stack"):
         out += [_finding(CONSOLE_FILE, where, rule) for rule in text_rules(entry.get(field))]
     url = entry.get("url")
-    out += [_finding(CONSOLE_FILE, where, f.get("rule")) for f in _query_findings(url, where, None)]
+    out += _url_findings(url, where, CONSOLE_FILE)
     return out
 
 
@@ -404,7 +455,8 @@ def scan_masking(root: Path) -> list:
     steps_doc = read_json(root / STEPS_FILE, STEPS_FILE, errors) or {}
     har = read_json(root / HAR_FILE, HAR_FILE, errors) or {}
     console = read_console(root / CONSOLE_FILE, errors)
-    findings = []
+    meta = read_json(root / META_FILE, META_FILE, errors) or {}
+    findings = _url_findings(meta.get("start_url"), "meta.start_url", META_FILE)
     for index, step in enumerate(steps_doc.get("steps") or []):
         if isinstance(step, dict):
             findings += _step_value_findings(step, index)
@@ -689,7 +741,9 @@ def request_rows(entries: list) -> list:
 def frame_for_step(root: Path, index: int):
     for ext in FRAME_EXTENSIONS:
         candidate = root / FRAMES_DIR / f"step-{index}{ext}"
-        if candidate.is_file():
+        if candidate.is_symlink():
+            continue  # never follow a link out of the session folder
+        if is_contained_file(root, candidate):
             return candidate
     return None
 

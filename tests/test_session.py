@@ -97,6 +97,14 @@ def edit_steps(fn):
     return mutate
 
 
+def edit_meta(fn):
+    def mutate(path):
+        meta = read_json(path / "meta.json")
+        fn(meta)
+        write_json(path / "meta.json", meta)
+    return mutate
+
+
 def append_console(entry):
     def mutate(path):
         with (path / CONSOLE).open("a", encoding="utf-8") as fh:
@@ -381,6 +389,110 @@ def test_mask_check_detects_values_in_steps_and_console():
     check("secret-assignment" in mask_rules(append_console(assign)), "password assignment must be flagged")
     benign = {"ts": "2026-12-15T10:00:09.000Z", "level": "log", "text": "Invalid token: expired"}
     check(mask_rules(append_console(benign)) == [], "plain words after a key must not be flagged")
+
+
+def test_mask_check_decodes_query_names_and_flags_url_userinfo():
+    def encoded(entries):
+        entries[0]["request"]["url"] = "https://example.com/login?%74oken=abc123secret&q=1"
+    check("unredacted-query-parameter" in mask_rules(edit_har(encoded)), "encoded token name must be flagged")
+
+    def encoded_listed(entries):
+        entries[0]["request"]["queryString"] = [{"name": "access%5Ftoken", "value": "abc123secret"}]
+    check("unredacted-query-parameter" in mask_rules(edit_har(encoded_listed)), "encoded queryString name")
+
+    def encoded_safe(entries):
+        entries[0]["request"]["url"] = "https://example.com/login?%74oken=%3Credacted%3E"
+    check(mask_rules(edit_har(encoded_safe)) == [], "encoded redacted value must pass")
+
+    def step_query(steps):
+        steps[1]["url"] = "https://example.com/login?%74oken=abc123secret"
+    rules = mask_rules(edit_steps(step_query))
+    check("unredacted-query-parameter" in rules, f"step.url query must be flagged, got {rules}")
+
+    def step_userinfo(steps):
+        steps[1]["url"] = "https://admin:hunter2@example.com/login"
+    check("url-userinfo" in mask_rules(edit_steps(step_userinfo)), "step.url userinfo must be flagged")
+
+    def start_userinfo(meta):
+        meta["start_url"] = "https://admin:hunter2@example.com/login"
+    check("url-userinfo" in mask_rules(edit_meta(start_userinfo)), "meta.start_url userinfo must be flagged")
+
+    def start_query(meta):
+        meta["start_url"] = "https://example.com/login?%61pi_key=abc123secret"
+    check("unredacted-query-parameter" in mask_rules(edit_meta(start_query)), "meta.start_url query")
+
+    def har_userinfo(entries):
+        entries[0]["request"]["url"] = "https://admin:hunter2@example.com/login"
+    check("url-userinfo" in mask_rules(edit_har(har_userinfo)), "HAR url userinfo must be flagged")
+
+
+def test_to_bug_refuses_userinfo_url_in_step_and_start_url():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        def leak(steps):
+            steps[1]["url"] = "https://admin:hunter2@example.com/login"
+        run(root, "session", "import", str(staged(root, edit_steps(leak))))
+        check(run(root, "session", "mask-check", SESSION_ID).returncode == 2, "mask-check must fail")
+        refused = run(root, "session", "to-bug", SESSION_ID, "--step", "5")
+        check(refused.returncode == 2 and not bug_dirs(root), f"to-bug must refuse: {refused.stderr}")
+
+
+def test_to_bug_sanitizes_summary_and_reproduction_lines():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        run(root, "session", "import", str(FIXTURE))
+        result = run(root, "session", "to-bug", SESSION_ID, "--step", "5",
+                     "--summary", "Login fails with password=hunter2xyz9 in the form")
+        check(result.returncode == 0, f"to-bug failed: {result.stderr}")
+        bug = read_json(root / "docs" / "qa" / "bugs" / result.stdout.strip() / "bug.json")
+        check("hunter2xyz9" not in bug["summary"] and "***REDACTED***" in bug["summary"], bug["summary"])
+        check("hunter2xyz9" not in json.dumps(bug), "secret must not reach bug.json")
+
+
+def symlink_session(root):
+    """Import the fixture, then plant `frames/step-5.png` as a link to a file outside the session."""
+    run(root, "session", "import", str(FIXTURE))
+    session = Path(root) / ".qa" / "sessions" / SESSION_ID
+    (session / "frames").mkdir()
+    link = session / "frames" / "step-5.png"
+    try:
+        os.symlink("/etc/hostname", link)
+    except (AttributeError, NotImplementedError, OSError):
+        return None
+    return session
+
+
+def test_symlinked_screenshot_is_refused():
+    if not hasattr(os, "symlink"):
+        return
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        session = symlink_session(root)
+        if session is None:
+            return
+        check(qa_session.frame_for_step(session, 5) is None, "frame_for_step must not return a symlink")
+        check(any("symbolic link" in e for e in qa_session.validate_session(session)),
+              "validate_session must flag the symlink")
+        for args in (("show", SESSION_ID), ("steps", SESSION_ID)):
+            out = run(root, "session", *args)
+            check(out.returncode != 0, f"session {args[0]} must refuse a session with a symlink")
+        refused = run(root, "session", "to-bug", SESSION_ID, "--step", "5")
+        check(refused.returncode == 2 and not bug_dirs(root), f"to-bug must refuse: {refused.stderr}")
+        check(not (root / "docs" / "qa" / "evidence").exists(), "nothing may be copied out")
+
+
+def test_import_rejects_symlinked_screenshot_in_directory():
+    if not hasattr(os, "symlink"):
+        return
+    with tempfile.TemporaryDirectory() as d:
+        src = staged(Path(d))
+        (src / "frames").mkdir()
+        try:
+            os.symlink("/etc/hostname", src / "frames" / "step-5.png")
+        except (NotImplementedError, OSError):
+            return
+        out = run(d, "session", "import", str(src))
+        check(out.returncode != 0 and "symbolic link" in out.stderr + out.stdout, "import must refuse symlink")
 
 
 # ------------------------------------------------------------------ list, show, steps

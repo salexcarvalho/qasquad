@@ -2183,10 +2183,10 @@ def _write_session_evidence(bug_id: str, root: Path, index: int, console: list, 
         rows = qa_session.request_rows(entries)
         put_text("network", "network-requests.json", json.dumps(rows, indent=2, ensure_ascii=False) + "\n")
     frame = qa_session.frame_for_step(root, index)
-    if frame is not None:
+    if frame is not None and qa_session.is_contained_file(root, frame):
         target = base / "screenshots" / f"step-{index}{frame.suffix.lower()}"
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(frame, target)
+        shutil.copy2(frame, target, follow_symlinks=False)
         evidence.append(target.relative_to(ROOT).as_posix())
     return evidence
 
@@ -2231,11 +2231,13 @@ def session_to_bug(args) -> int:
         "environment": session["meta"]["start_url"],
         "classification": args.classification,
         "severity": normalize_severity(args.severity) if args.severity else None,
-        "summary": args.summary or _bug_summary(session, args.step, signals),
-        "observed_fact": "; ".join(signals) if signals else "No console error or failing request recorded for this step.",
+        "summary": sanitize_text(args.summary or _bug_summary(session, args.step, signals))[0],
+        "observed_fact": sanitize_text(
+            "; ".join(signals) if signals else "No console error or failing request recorded for this step.")[0],
         "technical_hypothesis": args.hypothesis,
         "evidence": _write_session_evidence(bug_id, root, args.step, console, entries),
-        "reproduction_steps": qa_session.reproduction_lines(session["steps"], args.step),
+        "reproduction_steps": [sanitize_text(line)[0]
+                               for line in qa_session.reproduction_lines(session["steps"], args.step)],
         "expected_result": args.expected,
         "source": {
             "type": "session", "session_id": session_id, "step": args.step,
