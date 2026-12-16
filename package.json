@@ -28,6 +28,10 @@
     "bin",
     ".claude-plugin",
     "plugins",
+    "extension/manifest.json",
+    "extension/src",
+    "extension/_locales",
+    "extension/icons",
     "README.md",
     "LICENSE",
     "CHANGELOG.md"

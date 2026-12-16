@@ -5,6 +5,29 @@ All notable changes to this project will be documented here.
 ## [Unreleased]
 
 ### Added
+- Session recorder MVP (roadmap Phase 1): the `qa-squad-recorder` Chrome MV3 extension under
+  `extension/` (plain JavaScript, no build step, no network access). It records clicks, committed
+  value changes, relevant keys, submits and navigation (including SPA routes and iframes) with
+  ranked selectors (`data-testid`, ARIA role and name, stable CSS, text, XPath), automatic and
+  manual assertions, console and network through a MAIN-world wrapper (HAR 1.2 subset plus
+  `console.jsonl`), optional tab video (tabCapture and an offscreen document) and optional step
+  screenshots, and exports a ZIP with `SHA256SUMS`. Passwords, sensitive autocomplete fields and
+  `data-qa-mask` elements are masked at the source, `Authorization`, `Cookie`, `Set-Cookie`,
+  `X-API-Key`, `X-Auth-*` and token query parameters are redacted, recording happens only on
+  allowlisted domains, a badge and an in-page indicator show it, and the export is refused when a
+  self-check still finds a secret.
+- `qa-cli session import|validate|list|show|steps|mask-check|to-bug` (new `qa_session.py`,
+  `qa_jsonschema.py`, `qa_redact.py`): ZIP and folder import with zip-slip, size, symlink and
+  checksum checks, idempotent re-import, schema validation, an independent secret scan, and a step
+  to bug conversion that writes the existing `docs/qa/bugs/` model with console, request and
+  screenshot evidence. `qa-cli init --mode session` skips the coverage gate for runs that only
+  analyse recordings.
+- Skill `/qa-squad:qa-from-recording`: session to bug report, scenario and Playwright test through
+  `qa-e2e-generator`.
+- `qasquad install-extension [--dest DIR]` copies the extension for "Load unpacked"; the npm
+  package ships `extension/` without its tests.
+- Specs and docs: `docs/specs/003-recorder-extension/` and `docs/recorder.md`; `node --test`
+  suites under `extension/tests/` and `tests/test_session.py`.
 - Recorder foundation (roadmap Phase 0): spec-kit setup, recorder roadmap and specs under
   `docs/specs/`, architecture decision records under `docs/adr/`, JSON Schema and synthetic fixture
   for the recorded session format `qa-squad/session/1`, a stdlib schema test, and a throwaway

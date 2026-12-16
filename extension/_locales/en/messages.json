@@ -1,0 +1,133 @@
+{
+  "extName": {
+    "message": "qa-squad recorder"
+  },
+  "extDescription": {
+    "message": "Records a browser session (steps, console, network, optional video) for qa-squad bug reports and generated tests. Local only."
+  },
+  "popupTitle": {
+    "message": "qa-squad recorder"
+  },
+  "labelTitle": {
+    "message": "Title"
+  },
+  "labelAllowlist": {
+    "message": "Allowed domains (comma separated)"
+  },
+  "optVideo": {
+    "message": "Record tab video (experimental)"
+  },
+  "optFrames": {
+    "message": "Capture a screenshot per step"
+  },
+  "optBodies": {
+    "message": "Capture response bodies (masked)"
+  },
+  "optMaskAll": {
+    "message": "Mask every typed value"
+  },
+  "noteVideoPixels": {
+    "message": "Video and screenshots capture pixels: sensitive data on screen cannot be masked."
+  },
+  "btnStart": {
+    "message": "Start recording"
+  },
+  "btnStop": {
+    "message": "Stop recording"
+  },
+  "btnAssertUrl": {
+    "message": "Assert URL"
+  },
+  "btnAssertText": {
+    "message": "Assert selected text"
+  },
+  "btnAssertElement": {
+    "message": "Assert element"
+  },
+  "btnExport": {
+    "message": "Export ZIP"
+  },
+  "btnDelete": {
+    "message": "Delete"
+  },
+  "savedTitle": {
+    "message": "Saved recordings"
+  },
+  "savedEmpty": {
+    "message": "Nothing recorded yet."
+  },
+  "statusRecording": {
+    "message": "Recording $ID$",
+    "placeholders": {
+      "ID": {
+        "content": "$1"
+      }
+    }
+  },
+  "counters": {
+    "message": "$STEPS$ steps, $CONSOLE$ console lines, $REQUESTS$ requests",
+    "placeholders": {
+      "STEPS": {
+        "content": "$1"
+      },
+      "CONSOLE": {
+        "content": "$2"
+      },
+      "REQUESTS": {
+        "content": "$3"
+      }
+    }
+  },
+  "recordingIndicator": {
+    "message": "REC qa-squad"
+  },
+  "errAllowlist": {
+    "message": "Enter at least one valid domain, for example example.com or *.example.com."
+  },
+  "errPermission": {
+    "message": "Permission for the listed domains was not granted, so nothing is recorded."
+  },
+  "errStart": {
+    "message": "Could not start: $ERROR$",
+    "placeholders": {
+      "ERROR": {
+        "content": "$1"
+      }
+    }
+  },
+  "errStop": {
+    "message": "Could not stop: $ERROR$",
+    "placeholders": {
+      "ERROR": {
+        "content": "$1"
+      }
+    }
+  },
+  "errAssert": {
+    "message": "Could not add the assertion: $ERROR$",
+    "placeholders": {
+      "ERROR": {
+        "content": "$1"
+      }
+    }
+  },
+  "errLeak": {
+    "message": "Export blocked: unmasked values found ($FOUND$).",
+    "placeholders": {
+      "FOUND": {
+        "content": "$1"
+      }
+    }
+  },
+  "errExport": {
+    "message": "Export failed: $ERROR$",
+    "placeholders": {
+      "ERROR": {
+        "content": "$1"
+      }
+    }
+  },
+  "warnInject": {
+    "message": "The current page could not be prepared: reload it so recording starts from the beginning."
+  }
+}

@@ -1,0 +1,133 @@
+{
+  "extName": {
+    "message": "qa-squad recorder"
+  },
+  "extDescription": {
+    "message": "Grava uma sessão do navegador (passos, console, rede e vídeo opcional) para relatórios de bug e testes gerados pelo qa-squad. Somente local."
+  },
+  "popupTitle": {
+    "message": "qa-squad recorder"
+  },
+  "labelTitle": {
+    "message": "Título"
+  },
+  "labelAllowlist": {
+    "message": "Domínios permitidos (separados por vírgula)"
+  },
+  "optVideo": {
+    "message": "Gravar vídeo da aba (experimental)"
+  },
+  "optFrames": {
+    "message": "Capturar uma imagem por passo"
+  },
+  "optBodies": {
+    "message": "Capturar corpos de resposta (mascarados)"
+  },
+  "optMaskAll": {
+    "message": "Mascarar todo valor digitado"
+  },
+  "noteVideoPixels": {
+    "message": "Vídeo e imagens capturam pixels: dados sensíveis na tela não podem ser mascarados."
+  },
+  "btnStart": {
+    "message": "Iniciar gravação"
+  },
+  "btnStop": {
+    "message": "Parar gravação"
+  },
+  "btnAssertUrl": {
+    "message": "Verificar URL"
+  },
+  "btnAssertText": {
+    "message": "Verificar texto selecionado"
+  },
+  "btnAssertElement": {
+    "message": "Verificar elemento"
+  },
+  "btnExport": {
+    "message": "Exportar ZIP"
+  },
+  "btnDelete": {
+    "message": "Excluir"
+  },
+  "savedTitle": {
+    "message": "Gravações salvas"
+  },
+  "savedEmpty": {
+    "message": "Nada gravado ainda."
+  },
+  "statusRecording": {
+    "message": "Gravando $ID$",
+    "placeholders": {
+      "ID": {
+        "content": "$1"
+      }
+    }
+  },
+  "counters": {
+    "message": "$STEPS$ passos, $CONSOLE$ linhas de console, $REQUESTS$ requisições",
+    "placeholders": {
+      "STEPS": {
+        "content": "$1"
+      },
+      "CONSOLE": {
+        "content": "$2"
+      },
+      "REQUESTS": {
+        "content": "$3"
+      }
+    }
+  },
+  "recordingIndicator": {
+    "message": "GRAVANDO qa-squad"
+  },
+  "errAllowlist": {
+    "message": "Informe ao menos um domínio válido, por exemplo example.com ou *.example.com."
+  },
+  "errPermission": {
+    "message": "A permissão para os domínios informados não foi concedida, então nada é gravado."
+  },
+  "errStart": {
+    "message": "Não foi possível iniciar: $ERROR$",
+    "placeholders": {
+      "ERROR": {
+        "content": "$1"
+      }
+    }
+  },
+  "errStop": {
+    "message": "Não foi possível parar: $ERROR$",
+    "placeholders": {
+      "ERROR": {
+        "content": "$1"
+      }
+    }
+  },
+  "errAssert": {
+    "message": "Não foi possível adicionar a verificação: $ERROR$",
+    "placeholders": {
+      "ERROR": {
+        "content": "$1"
+      }
+    }
+  },
+  "errLeak": {
+    "message": "Exportação bloqueada: valores sem máscara encontrados ($FOUND$).",
+    "placeholders": {
+      "FOUND": {
+        "content": "$1"
+      }
+    }
+  },
+  "errExport": {
+    "message": "Falha ao exportar: $ERROR$",
+    "placeholders": {
+      "ERROR": {
+        "content": "$1"
+      }
+    }
+  },
+  "warnInject": {
+    "message": "Não foi possível preparar a página atual: recarregue-a para a gravação começar do início."
+  }
+}

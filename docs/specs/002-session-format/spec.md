@@ -4,13 +4,15 @@
 
 **Created**: 2026-12-15
 
-**Status**: Draft (schema and fixture delivered in Phase 0; validation command arrives in Phase 1)
+**Status**: Draft (schema and fixture delivered in Phase 0; `qa-cli session validate` delivered in Phase 1)
 
 **Input**: Define a versioned, tool-neutral on-disk format for one recorded browser session, so the
 extension, the CLI, the MCP server, the generators and the agents all share one contract. Parent
 spec: [001-recorder-roadmap](../001-recorder-roadmap/spec.md).
 
-Machine-readable contract: [docs/schemas/session-1.schema.json](../../schemas/session-1.schema.json).
+Machine-readable contract: [docs/schemas/session-1.schema.json](../../schemas/session-1.schema.json)
+(a byte-identical copy ships with the plugin as `plugins/qa-squad/bin/templates/session-1.schema.json`,
+checked by `tests/test_session_schema.py`).
 Reference example: `tests/fixtures/sessions/sample-login/` (synthetic, `example.com` only, no video
 binary). Automated check: `tests/test_session_schema.py`.
 
@@ -86,7 +88,7 @@ sessions/<id>/
   network.har      required (entries may be empty)
   console.jsonl    required (file may be empty)
   video.webm       optional, referenced only; never embedded
-  frames/          optional, per-step screenshots
+  frames/          optional, per-step screenshots named step-<N>.jpg (or .jpeg, .png, .webp)
   rrweb.json       optional, Phase 4
   report.md        optional, generated
   SHA256SUMS       required in exported ZIPs

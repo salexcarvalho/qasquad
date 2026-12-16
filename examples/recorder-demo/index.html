@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Recorder demo</title>
+    <style>
+      body { font: 16px system-ui, sans-serif; max-width: 520px; margin: 40px auto; }
+      label { display: block; margin: 8px 0; }
+      input { padding: 6px; }
+      li { margin: 6px 0; }
+      .error { color: #b71c1c; }
+    </style>
+  </head>
+  <body>
+    <main id="app"></main>
+    <script>
+      let token = "";
+      const app = document.getElementById("app");
+
+      function el(tag, props, ...children) {
+        const node = Object.assign(document.createElement(tag), props || {});
+        node.append(...children);
+        return node;
+      }
+
+      async function api(path, options) {
+        const headers = { "Content-Type": "application/json" };
+        if (token) headers.Authorization = "Bearer " + token;
+        return fetch(path, { ...options, headers });
+      }
+
+      function renderLogin() {
+        document.title = "Sign in - Recorder demo";
+        const email = el("input", { id: "email", type: "email", name: "email", autocomplete: "username" });
+        const password = el("input", { id: "password", type: "password", name: "password", autocomplete: "current-password" });
+        const message = el("p", { className: "error", role: "alert" });
+        const form = el("form", {}, el("h1", {}, "Sign in"),
+          el("label", {}, "Email", email), el("label", {}, "Password", password),
+          el("button", { type: "submit" }, "Sign in"), message);
+        form.querySelector("button").setAttribute("data-testid", "login-submit");
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const response = await api("/api/login", { method: "POST", body: JSON.stringify({ email: email.value, password: password.value }) });
+          if (!response.ok) { message.textContent = "Could not sign in"; return; }
+          token = (await response.json()).token;
+          history.pushState({}, "", "/dashboard");
+          renderDashboard();
+        });
+        app.replaceChildren(form);
+      }
+
+      async function renderDashboard() {
+        document.title = "Dashboard - Recorder demo";
+        const list = el("ul", { id: "items" });
+        const name = el("input", { id: "item-name", type: "text", name: "name" });
+        const status = el("p", { className: "error", role: "alert" });
+        async function refresh() {
+          const items = await (await api("/api/items")).json();
+          list.replaceChildren(...items.map((item) => {
+            const remove = el("button", { type: "button" }, "Delete");
+            remove.setAttribute("aria-label", "Delete " + item.name);
+            remove.addEventListener("click", async () => { await api("/api/items/" + item.id, { method: "DELETE" }); refresh(); });
+            return el("li", {}, item.name + " ", remove);
+          }));
+        }
+        const add = el("button", { type: "button" }, "Add item");
+        add.addEventListener("click", async () => {
+          const response = await api("/api/items", { method: "POST", body: JSON.stringify({ name: name.value }) });
+          status.textContent = response.ok ? "" : "Item name is required";
+          name.value = "";
+          refresh();
+        });
+        const widgets = el("button", { type: "button" }, "Load widgets");
+        widgets.addEventListener("click", async () => {
+          const response = await api("/api/widgets");
+          if (!response.ok) {
+            console.error("Failed to load widgets: HTTP " + response.status);
+            status.textContent = "Widgets are unavailable";
+          }
+        });
+        app.replaceChildren(el("h1", {}, "Dashboard"), el("label", {}, "Item name", name), add, widgets, status, list);
+        refresh();
+      }
+
+      renderLogin();
+    </script>
+  </body>
+</html>

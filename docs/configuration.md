@@ -90,6 +90,7 @@ A template is materialized by `qa-cli init`, and a copy lives at
 |-- config.json
 |-- run-state.json
 |-- declared-empty.json
+|-- sessions/            # imported recorded sessions, one folder per session id
 |-- inventory/
 |-- results/
 |-- findings/

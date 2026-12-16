@@ -5,13 +5,14 @@ Playwright MCP). Companion documents: [spec.md](spec.md), [threat-model.md](thre
 [spike-tabcapture.md](spike-tabcapture.md), the session format spec
 ([002](../002-session-format/spec.md)) and the ADRs in [docs/adr](../../adr/).
 
-Status: Phase 0 (foundation) is delivered by the change that introduced this document. Phases 1 to
-4 are planned and not started.
+Status: Phase 0 (foundation) is delivered. Phase 1 (recorder MVP) is delivered on branch
+`feat/recorder-mvp` (see [spec 003](../003-recorder-extension/spec.md)). Phases 2 to 4 are planned
+and not started.
 
 Note on numbering: an earlier draft of this plan numbered the specs `001-session-format`,
 `002-recorder-extension`, and so on. The final numbering is: 001 recorder roadmap, 002 session
 format, 003 recorder extension, 004 daemon and MCP, 005 multi-framework codegen, 006 local UI and
-suites. Specs 003 to 006 stay as skeletons until their phase starts.
+suites. Specs 004 to 006 stay as skeletons until their phase starts.
 
 ---
 

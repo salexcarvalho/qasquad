@@ -13,7 +13,7 @@ AI testing often fails in a predictable way: the agent visits a few screens, fin
 Core capabilities:
 
 - 20 specialized QA agents
-- 29 reusable QA skills
+- 30 reusable QA skills
 - browser-driven testing through Playwright MCP
 - goal-driven browser testing from natural-language goals, with explicit oracles and a fast smoke mode
 - menu/submenu/page/tab/action coverage by profile
@@ -85,13 +85,17 @@ qasquad/
 │       ├── .claude-plugin/
 │       │   └── plugin.json
 │       ├── agents/          # 20 QA agents
-│       ├── skills/          # 29 QA skills
+│       ├── skills/          # 30 QA skills
 │       ├── hooks/
 │       ├── bin/
 │       │   ├── qa-cli
 │       │   ├── qa_scope.py             # user stories, scope resolution, settings
+│       │   ├── qa_session.py           # recorded sessions: import, validate, mask-check, to-bug
+│       │   ├── qa_jsonschema.py        # stdlib validator for the session JSON Schema
+│       │   ├── qa_redact.py            # shared secret patterns
 │       │   └── qa_artifact_report.py   # evidence, failure and goal evidence report generator
 │       └── .mcp.json        # Playwright MCP (pinned 0.0.85, devtools cap for video)
+├── extension/               # qa-squad-recorder, the Chrome MV3 session recorder (no build step)
 ├── docs/
 ├── examples/
 ├── tests/
@@ -177,6 +181,7 @@ Useful commands:
 /qa-squad:qa-test-goal
 /qa-squad:qa-test-data-integrity
 /qa-squad:qa-generate-e2e
+/qa-squad:qa-from-recording
 /qa-squad:qa-gap-analysis
 /qa-squad:qa-coverage-matrix
 /qa-squad:qa-final-report
@@ -325,6 +330,25 @@ Playwright test through `qa-e2e-generator` (also `/qa-squad:qa-generate-e2e --go
 coverage; the full audit and its specialists are unchanged. Goal runs cost more per execution
 than scripts, so keep stable critical paths scripted.
 
+## Session recorder
+
+Besides driving a managed browser, qa-squad can work from a session you record in your own Chrome.
+The `qa-squad-recorder` extension (`extension/`, plain JavaScript, no build step, nothing leaves
+your machine) records clicks, typed values, key presses and navigation with ranked selectors,
+plus the console and the network (a HAR), and optionally the tab video. Passwords and other
+sensitive values are masked at the source, sensitive headers are redacted, and recording only
+happens on domains you allow. Export the session as a ZIP, then:
+
+```text
+python3 "${CLAUDE_PLUGIN_ROOT}/bin/qa-cli" session import qa-session-<id>.zip
+/qa-squad:qa-from-recording <id> --step 5
+```
+
+`/qa-squad:qa-from-recording` validates and re-checks the session for secrets, then produces a bug
+report with console, network and step evidence, a test scenario and a Playwright test. Load the
+extension with `qasquad install-extension` and follow [docs/recorder.md](docs/recorder.md). The
+plan and the format are in [docs/specs/](docs/specs/001-recorder-roadmap/roadmap.md).
+
 ## Project-local QA state
 
 Agents and skills come from the plugin, while test results stay in the application being audited:
@@ -429,6 +453,7 @@ covered.
 | [docs/installation.md](docs/installation.md) | Install, global install, verification |
 | [docs/configuration.md](docs/configuration.md) | `.qa/config.json` reference |
 | [docs/usage.md](docs/usage.md) | Commands and reading coverage |
+| [docs/recorder.md](docs/recorder.md) | Load the recorder extension, record, export, import, convert |
 | [docs/artifacts-and-scope.md](docs/artifacts-and-scope.md) | Evidence/failure artifacts, scopes, user-story format, settings |
 | [docs/qa-workflow.md](docs/qa-workflow.md) | Phases, evidence, severity |
 | [docs/extending.md](docs/extending.md) | Adding agents, skills and categories |

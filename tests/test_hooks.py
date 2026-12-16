@@ -59,6 +59,18 @@ def test_stop_hook_blocks_incomplete_audit():
         check("nav:1" in data.get("reason", ""), "reason must name the missing item")
 
 
+def test_stop_hook_does_not_block_session_mode():
+    """`init --mode session` has no inventory to cover, so the coverage gate must stay silent."""
+    with tempfile.TemporaryDirectory() as d:
+        r = Path(d)
+        check(cli(r, "init", "--mode", "session").returncode == 0, "init --mode session failed")
+        p = run_hook(STOP_HOOK, r, {"cwd": d})
+        check(p.returncode == 0 and p.stdout.strip() == "", f"session mode must not block, got: {p.stdout}")
+        cli(r, "init", "--force")
+        p = run_hook(STOP_HOOK, r, {"cwd": d})
+        check("QA AUDIT INCOMPLETE" in p.stdout, "audit mode must still block after `init --force`")
+
+
 def make_complete_audit(r):
     cli(r, "init", "--goal", "hook test")
     for cat in ["profiles", "navigation", "features", "forms", "workflows", "permissions"]:

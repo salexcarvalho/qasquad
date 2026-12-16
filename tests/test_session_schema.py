@@ -2,15 +2,14 @@
 """Validates the recorded-session fixture against docs/schemas/session-1.schema.json.
 
 Only the Python standard library is used: the schema relies on a small, fixed subset of JSON
-Schema keywords, and this file implements exactly that subset. The later `qa-cli session validate`
-command is expected to reuse the same approach.
+Schema keywords, implemented by `plugins/qa-squad/bin/qa_jsonschema.py`, which `qa-cli session
+validate` reuses.
 """
 from __future__ import annotations
 
 import copy
 import hashlib
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -18,18 +17,12 @@ PKG = Path(__file__).resolve().parents[1]
 SCHEMA_FILE = PKG / "docs" / "schemas" / "session-1.schema.json"
 FIXTURE = PKG / "tests" / "fixtures" / "sessions" / "sample-login"
 
+PLUGIN_BIN = PKG / "plugins" / "qa-squad" / "bin"
+PLUGIN_SCHEMA_FILE = PLUGIN_BIN / "templates" / "session-1.schema.json"
+sys.path.insert(0, str(PLUGIN_BIN))
+import qa_jsonschema  # noqa: E402  (the validator shipped with the plugin)
+
 SCHEMA = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
-
-JSON_TYPES = {
-    "object": lambda v: isinstance(v, dict),
-    "array": lambda v: isinstance(v, list),
-    "string": lambda v: isinstance(v, str),
-    "boolean": lambda v: isinstance(v, bool),
-    "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
-    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
-    "null": lambda v: v is None,
-}
-
 
 class Failure(Exception):
     pass
@@ -40,79 +33,14 @@ def check(condition, message):
         raise Failure(message)
 
 
-# ------------------------------------------------------------------ mini validator
-def resolve_ref(ref):
-    node = SCHEMA
-    for part in ref.lstrip("#/").split("/"):
-        node = node[part]
-    return node
-
-
-def check_type(value, schema, path):
-    wanted = schema["type"]
-    names = wanted if isinstance(wanted, list) else [wanted]
-    if any(JSON_TYPES[n](value) for n in names):
-        return []
-    return [f"{path}: expected type {'|'.join(names)}"]
-
-
-def check_scalar(value, schema, path):
-    errors = []
-    if "const" in schema and value != schema["const"]:
-        errors.append(f"{path}: must equal {schema['const']!r}")
-    if "enum" in schema and value not in schema["enum"]:
-        errors.append(f"{path}: must be one of {schema['enum']}")
-    if isinstance(value, str):
-        if len(value) < schema.get("minLength", 0):
-            errors.append(f"{path}: string is too short")
-        if "pattern" in schema and not re.search(schema["pattern"], value):
-            errors.append(f"{path}: does not match pattern {schema['pattern']}")
-    if JSON_TYPES["number"](value) and value < schema.get("minimum", value):
-        errors.append(f"{path}: must be >= {schema['minimum']}")
-    return errors
-
-
-def check_object(value, schema, path):
-    errors = []
-    props = schema.get("properties", {})
-    for name in schema.get("required", []):
-        if name not in value:
-            errors.append(f"{path}.{name}: required field is missing")
-    for name, item in value.items():
-        if name in props:
-            errors.extend(validate(item, props[name], f"{path}.{name}"))
-        elif schema.get("additionalProperties") is False:
-            errors.append(f"{path}.{name}: unknown field")
-    return errors
-
-
-def check_array(value, schema, path):
-    errors = []
-    if len(value) < schema.get("minItems", 0):
-        errors.append(f"{path}: needs at least {schema['minItems']} item(s)")
-    if "items" in schema:
-        for index, item in enumerate(value):
-            errors.extend(validate(item, schema["items"], f"{path}[{index}]"))
-    return errors
-
-
+# ------------------------------------------------------------------ validator
 def validate(value, schema, path="$"):
     """Return a list of 'path: message' strings; an empty list means valid."""
-    if "$ref" in schema:
-        return validate(value, resolve_ref(schema["$ref"]), path)
-    errors = check_type(value, schema, path) if "type" in schema else []
-    if errors:
-        return errors
-    errors = check_scalar(value, schema, path)
-    if isinstance(value, dict):
-        errors += check_object(value, schema, path)
-    elif isinstance(value, list):
-        errors += check_array(value, schema, path)
-    return errors
+    return qa_jsonschema.validate(SCHEMA, value, schema, path)
 
 
 def validate_def(value, name):
-    return validate(value, {"$ref": f"#/$defs/{name}"})
+    return qa_jsonschema.validate_def(SCHEMA, value, name)
 
 
 # ------------------------------------------------------------------ fixture loading
@@ -131,6 +59,11 @@ def test_schema_declares_expected_definitions():
     for name in ("meta", "steps", "consoleEntry", "har"):
         check(name in SCHEMA["$defs"], f"missing definition {name}")
     check(SCHEMA["$defs"]["schemaId"]["const"] == "qa-squad/session/1", "wrong schema id")
+
+
+def test_plugin_ships_an_identical_copy_of_the_schema():
+    check(PLUGIN_SCHEMA_FILE.read_bytes() == SCHEMA_FILE.read_bytes(),
+          "plugins/qa-squad/bin/templates/session-1.schema.json must equal docs/schemas/session-1.schema.json")
 
 
 def test_fixture_meta_is_valid():
