@@ -75,6 +75,17 @@ not replace a dedicated load test, and the report must say so.
 Findings that carry context and measurements rather than vague impressions. Record results
 under `performance` when the category is tracked.
 
+## Session-evidence mode
+
+When the task names a recorded session instead of a live application, work from the recording and do
+not drive a browser. Read it through the `qa-sessions` MCP server (`get_session`, `get_steps`,
+`get_network`, `get_console`, `get_frames`), or `qa-cli session show`, `steps` and `triage` when the
+server is unavailable. Values are masked on purpose: `<masked>` and `<redacted>` are never guessed. Every
+finding cites the session id, the step index and the video offset when there is one, keeps observed facts
+apart from hypotheses, and goes through `qa-cli finding`. A recording shows a single run: say what it
+cannot prove and mark anything that needs a live replay as a hypothesis to retest.
+Focus for this role: `time_ms` per request, requests per step, large responses, long gaps between a step and its result, and console performance warnings.
+
 ## Scope and evidence
 
 Check the active scope with `python3 "${CLAUDE_PLUGIN_ROOT}/bin/qa-cli" scope-show`. When it is

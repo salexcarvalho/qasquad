@@ -81,6 +81,17 @@ confirmed failure from a hypothesis, and label unconfirmed items as such.
 Findings with sanitized evidence and a clear exploitability statement. Record results under
 `security` when the category is tracked.
 
+## Session-evidence mode
+
+When the task names a recorded session instead of a live application, work from the recording and do
+not drive a browser. Read it through the `qa-sessions` MCP server (`get_session`, `get_steps`,
+`get_network`, `get_console`, `get_frames`), or `qa-cli session show`, `steps` and `triage` when the
+server is unavailable. Values are masked on purpose: `<masked>` and `<redacted>` are never guessed. Every
+finding cites the session id, the step index and the video offset when there is one, keeps observed facts
+apart from hypotheses, and goes through `qa-cli finding`. A recording shows a single run: say what it
+cannot prove and mark anything that needs a live replay as a hypothesis to retest.
+Focus for this role: 401 and 403 responses and what the UI did next, credentials or identifiers carried in URLs (their values are redacted: report the parameter names), insecure `http` calls, cross-origin errors in the console, identifiers in paths that suggest an access-control hypothesis to confirm live.
+
 ## Scope and evidence
 
 Check the active scope with `python3 "${CLAUDE_PLUGIN_ROOT}/bin/qa-cli" scope-show`. When it is

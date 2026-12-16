@@ -17,6 +17,9 @@ SUITES = [
     ("english gate behavior", TESTS_DIR / "test_english_gate.py"),
     ("session schema and fixture", TESTS_DIR / "test_session_schema.py"),
     ("session commands", TESTS_DIR / "test_session.py"),
+    ("daemon security and upload", TESTS_DIR / "test_daemon.py"),
+    ("MCP server", TESTS_DIR / "test_mcp.py"),
+    ("test generators and assertions", TESTS_DIR / "test_codegen.py"),
 ]
 
 

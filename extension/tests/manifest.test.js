@@ -41,11 +41,11 @@ test("the manifest version follows the package version and the key yields the pi
 });
 
 test("every file the manifest, popup, offscreen page and worker reference exists", () => {
-  const referenced = new Set([manifest.background.service_worker, manifest.action.default_popup, ...Object.values(manifest.icons)]);
+  const referenced = new Set([manifest.background.service_worker, manifest.action.default_popup, manifest.options_ui.page, ...Object.values(manifest.icons)]);
   const worker = read("src", "background.js");
   for (const match of worker.matchAll(/"((?:src\/)[\w./-]+\.(?:js|html))"/g)) referenced.add(match[1]);
   for (const match of worker.matchAll(/"(lib\/[\w.-]+\.js)"/g)) referenced.add("src/" + match[1]);
-  for (const page of ["popup.html", "offscreen.html"]) {
+  for (const page of ["popup.html", "offscreen.html", "options.html"]) {
     for (const match of read("src", page).matchAll(/(?:src|href)="([\w./-]+)"/g)) referenced.add("src/" + match[1]);
   }
   assert.ok(referenced.size > 15);
@@ -57,10 +57,12 @@ test("locales define the same keys and cover every message the code asks for", (
   const pt = JSON.parse(read("_locales", "pt_BR", "messages.json"));
   assert.deepEqual(Object.keys(pt).sort(), Object.keys(en).sort());
   const used = new Set(["extName", "extDescription"]);
-  for (const file of ["popup.js", "content.js"]) {
-    for (const m of read("src", file).matchAll(/(?:\bt|getMessage|showMessage)\(\s*"(\w+)"/g)) used.add(m[1]);
+  for (const file of ["popup.js", "content.js", "options.js"]) {
+    for (const m of read("src", file).matchAll(/(?:\bt|getMessage|showMessage|say)\(\s*"(\w+)"/g)) used.add(m[1]);
   }
-  for (const m of read("src", "popup.html").matchAll(/data-i18n="(\w+)"/g)) used.add(m[1]);
+  for (const page of ["popup.html", "options.html"]) {
+    for (const m of read("src", page).matchAll(/data-i18n="(\w+)"/g)) used.add(m[1]);
+  }
   for (const key of used) assert.ok(Object.hasOwn(en, key), `locale key ${key} is used but not defined`);
 });
 
@@ -73,7 +75,9 @@ test("source rules: no console.log, eval, remote code, empty catch or placeholde
     assert.ok(!/\beval\(|new Function\(|https?:\/\/[^\s"']*\.js\b/.test(text), `${rel}: dynamic or remote code`);
     assert.ok(!/catch\s*(\([^)]*\))?\s*\{\s*\}/.test(text), `${rel}: empty catch`);
     assert.ok(!/\b(TODO|FIXME|XXX)\b/.test(text), `${rel}: placeholder marker`);
-    assert.ok(!/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/.test(text.replace(/0\.7\.0/g, "")), `${rel}: hardcoded address`);
+    // The loopback address of the daemon bridge lives in one named constant (lib/bridge.js).
+    const withoutConstant = text.replace(/const LOOPBACK_HOST = "127\.0\.0\.1";/, "");
+    assert.ok(!/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/.test(withoutConstant.replace(/0\.7\.0/g, "")), `${rel}: hardcoded address`);
   }
 });
 
@@ -81,4 +85,11 @@ test("extension code uses Object.hasOwn instead of hasOwnProperty", () => {
   for (const file of walk(path.join(EXT, "src")).filter((f) => f.endsWith(".js"))) {
     assert.ok(!/hasOwnProperty/.test(fs.readFileSync(file, "utf8")), path.relative(EXT, file));
   }
+});
+
+test("the daemon address is one constant in lib/bridge.js and needs no host permission", () => {
+  const holders = walk(path.join(EXT, "src")).filter((f) => /const LOOPBACK_HOST = "127\.0\.0\.1";/.test(fs.readFileSync(f, "utf8")));
+  assert.deepEqual(holders.map((f) => path.relative(EXT, f)), [path.join("src", "lib", "bridge.js")]);
+  assert.equal(manifest.options_ui.page, "src/options.html");
+  assert.ok(!JSON.stringify(manifest).includes("127.0.0.1"), "the daemon is reached through its CORS reply, not a host permission");
 });

@@ -77,6 +77,10 @@ class SessionError(Exception):
     """A user-facing failure: the message is printed as is."""
 
 
+class SessionConflict(SessionError):
+    """The session already exists with different content."""
+
+
 # ------------------------------------------------------------------------------ small helpers
 def parse_ts(value: str):
     """Parse the UTC ISO 8601 timestamps of the schema (Python 3.9 `fromisoformat` cannot)."""
@@ -557,8 +561,12 @@ def copy_directory(source: Path, dest: Path, max_bytes: int) -> None:
 
 
 def import_session(source: Path, sessions_dir: Path, force: bool = False,
-                   max_bytes: int = DEFAULT_MAX_BYTES) -> dict:
-    """Validate a session ZIP or folder and store it under `sessions_dir/<id>/` (idempotent)."""
+                   max_bytes: int = DEFAULT_MAX_BYTES, reject_unmasked: bool = False) -> dict:
+    """Validate a session ZIP or folder and store it under `sessions_dir/<id>/` (idempotent).
+
+    With `reject_unmasked` a session that still holds an unmasked value is refused (fail closed,
+    used by the daemon) instead of being stored with a warning.
+    """
     source = Path(source)
     if not source.exists():
         raise SessionError(f"source not found: {source}")
@@ -576,6 +584,9 @@ def import_session(source: Path, sessions_dir: Path, force: bool = False,
         if not (staging / SUMS_FILE).exists():
             write_checksums(staging)
         findings = scan_masking(staging)
+        if findings and reject_unmasked:
+            detail = "; ".join(f"{f['file']} {f['where']}: {f['rule']}" for f in findings[:5])
+            raise SessionError(f"mask-check found {len(findings)} unmasked value(s): {detail}")
         result = _place(staging, sessions_dir / session_id, force)
         result.update({"id": session_id, "path": str(sessions_dir / session_id), "mask_findings": len(findings)})
         return result
@@ -590,7 +601,7 @@ def _place(staging: Path, target: Path, force: bool) -> dict:
     if file_digests(target) == file_digests(staging):
         return {"status": "unchanged"}
     if not force:
-        raise SessionError(
+        raise SessionConflict(
             f"session '{target.name}' already exists with different content; use --force to replace it"
         )
     old = target.with_name(target.name + ".old")
@@ -783,3 +794,141 @@ def show_summary(session: dict) -> dict:
         "console_entries": len(session["console"]), "requests": len(session["entries"]),
         "failure_signals": signals,
     }
+
+
+# ------------------------------------------------------------------------------ assertions
+ASSERTION_TYPES = ("text", "url", "title", "element_visible", "network_status")
+ASSERTION_SOURCES = ("user", "auto", "ai")
+
+
+def _rewrite_steps(root: Path, mutate) -> None:
+    """Apply `mutate(steps)` to steps.json, refresh SHA256SUMS and roll back when invalid."""
+    path, sums = root / STEPS_FILE, root / SUMS_FILE
+    original = path.read_text(encoding="utf-8")
+    original_sums = sums.read_text(encoding="utf-8") if sums.exists() else None
+    doc = json.loads(original)
+    mutate(doc["steps"])
+    path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    if original_sums is not None:
+        write_checksums(root)
+    errors = validate_session(root)
+    if errors:
+        path.write_text(original, encoding="utf-8")
+        if original_sums is not None:
+            sums.write_text(original_sums, encoding="utf-8")
+        raise SessionError("the change makes the session invalid: " + "; ".join(errors[:3]))
+
+
+def _step_at(steps: list, index: int) -> dict:
+    if not 0 <= index < len(steps):
+        raise SessionError(f"step {index} does not exist (the session has {len(steps)} steps)")
+    return steps[index]
+
+
+def add_assertion(root: Path, index: int, kind: str, expected, source: str = "ai",
+                  selector=None) -> dict:
+    """Attach an assertion to a step. `ai` assertions always start unconfirmed (FR-007)."""
+    if kind not in ASSERTION_TYPES:
+        raise SessionError(f"assertion type must be one of {', '.join(ASSERTION_TYPES)}")
+    if source not in ASSERTION_SOURCES:
+        raise SessionError(f"assertion source must be one of {', '.join(ASSERTION_SOURCES)}")
+    assertion = {"type": kind, "expected": expected, "source": source, "confirmed": source == "user"}
+    if selector:
+        assertion["selector"] = selector
+
+    def mutate(steps):
+        _step_at(steps, index).setdefault("assertions", []).append(assertion)
+
+    _rewrite_steps(root, mutate)
+    return assertion
+
+
+def confirm_assertion(root: Path, index: int, position: int) -> dict:
+    """A human accepts an assertion: it becomes `source: user`, `confirmed: true`."""
+    result: dict = {}
+
+    def mutate(steps):
+        items = _step_at(steps, index).get("assertions") or []
+        if not 0 <= position < len(items):
+            raise SessionError(f"step {index} has no assertion {position}")
+        items[position].update({"source": "user", "confirmed": True})
+        result.update(items[position])
+
+    _rewrite_steps(root, mutate)
+    return result
+
+
+# ------------------------------------------------------------------------------ triage
+SLOW_REQUEST_MS = 3000
+
+
+def _candidate(session: dict, index: int, **fields) -> dict:
+    step = session["steps"][index]
+    fields.update({
+        "step": index, "session_id": session["meta"]["id"],
+        "reproduction": "; ".join(reproduction_lines(session["steps"], index))[:1500],
+        "evidence": f"session:{session['meta']['id']}#step-{index} ({step_label(step)})",
+    })
+    return fields
+
+
+def _request_candidate(session: dict, index: int, entry: dict) -> dict:
+    req, res = entry["request"], entry["response"]
+    status = res.get("status", 0)
+    where = f"{req['method']} {urlsplit(req['url']).path or '/'}"
+    if status == 0:
+        return _candidate(session, index, title=f"Request failed without a response: {where}",
+                          severity="medium", category="resilience", location=req["url"],
+                          actual=f"{where} produced no HTTP response", expected=None,
+                          impact="The user may see a broken or unresponsive screen.")
+    server = status >= 500
+    return _candidate(session, index, title=f"HTTP {status} on {where}",
+                      severity="high" if server else "medium", category="api", location=req["url"],
+                      actual=f"{where} returned HTTP {status} {res.get('statusText', '')}".strip(),
+                      expected=None,
+                      impact="A server error interrupts the flow." if server
+                      else "The request was rejected; check whether the client should have sent it.")
+
+
+def _console_candidates(session: dict, index: int, console: list) -> list:
+    out = []
+    for item in console:
+        if item.get("level") != "error":
+            continue
+        text = str(item.get("text", ""))
+        out.append(_candidate(
+            session, index, title=f"Console error: {text[:80]}", severity="medium",
+            category="functional", location=item.get("url") or None,
+            actual=f"console error: {text[:300]}", expected=None,
+            impact="An unhandled error may leave the page in an inconsistent state."))
+    return out
+
+
+def _slow_candidates(session: dict, index: int, entries: list) -> list:
+    out = []
+    for entry in entries:
+        took = entry.get("time")
+        if not isinstance(took, (int, float)) or took < SLOW_REQUEST_MS or is_failing_entry(entry):
+            continue
+        where = f"{entry['request']['method']} {urlsplit(entry['request']['url']).path or '/'}"
+        out.append(_candidate(
+            session, index, title=f"Slow request ({round(took)} ms): {where}", severity="low",
+            category="performance", location=entry["request"]["url"],
+            actual=f"the request took {round(took)} ms", expected=None,
+            impact="Users wait noticeably for this response."))
+    return out
+
+
+def triage(session: dict) -> list:
+    """Deterministic finding candidates: failing requests, console errors, slow requests.
+
+    Every candidate carries the arguments `qa-cli finding` needs. They are evidence-based
+    starting points: a human or an agent still decides whether each one is a defect.
+    """
+    out = []
+    for index in range(len(session["steps"])):
+        console, entries = events_for_step(session, index)
+        out += [_request_candidate(session, index, e) for e in entries if is_failing_entry(e)]
+        out += _console_candidates(session, index, console)
+        out += _slow_candidates(session, index, entries)
+    return out

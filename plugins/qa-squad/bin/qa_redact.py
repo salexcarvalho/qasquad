@@ -59,3 +59,10 @@ def sanitize_text(text: str):
 def find_strict_secrets(text: str) -> list:
     """Return the names of the strict secret shapes found in `text` (never the values)."""
     return [name for name, rx in STRICT_PATTERNS.items() if rx.search(text)]
+
+
+def redact_strict(text: str) -> str:
+    """Replace every strict secret shape in `text` with the redaction marker (defense in depth)."""
+    for rx in STRICT_PATTERNS.values():
+        text = rx.sub(REDACTED_TEXT, text)
+    return text

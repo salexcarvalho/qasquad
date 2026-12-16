@@ -160,8 +160,11 @@ for agent_name, fm in agents.items():
             errors.append(f"Agent '{agent_name}' references unknown skill '{ref}'")
 
 referenced_agents = {fm.get("agent") for fm in skills.values() if fm.get("agent")}
+# A main-thread skill may dispatch an agent by name (`qa-squad:<agent>`) instead of forking into it.
+skill_bodies = "\n".join(p.read_text(encoding="utf-8") for p in skill_paths)
 for agent_name in agents:
-    if agent_name not in referenced_agents and agent_name not in MAIN_THREAD_AGENTS:
+    dispatched = f"qa-squad:{agent_name}" in skill_bodies
+    if agent_name not in referenced_agents and agent_name not in MAIN_THREAD_AGENTS and not dispatched:
         warnings.append(f"Agent '{agent_name}' is not reachable from any skill")
 
 # --------------------------------------------------------------- CLI and hooks

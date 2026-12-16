@@ -5,10 +5,12 @@ it as a ZIP. `qa-cli session ...` and the `/qa-squad:qa-from-recording` skill tu
 bug report with evidence, a test scenario and a Playwright test. Everything stays on your machine:
 the extension has no server, no analytics and no network access of its own.
 
-Phase 1 (this document) has no daemon and no editing UI. The ZIP is the bridge. The plan is in
+Phase 1 exports a ZIP; Phase 2 adds an optional local daemon, an MCP server and test generators (see
+"AI bridge" below). There is no editing UI yet. The plan is in
 [the roadmap](specs/001-recorder-roadmap/roadmap.md); the extension design is in
 [spec 003](specs/003-recorder-extension/spec.md) and the file format in
-[spec 002](specs/002-session-format/spec.md).
+[spec 002](specs/002-session-format/spec.md); the AI bridge is specified in
+[spec 004](specs/004-recorder-ai-bridge/spec.md).
 
 ## Install the extension ("Load unpacked")
 
@@ -136,3 +138,93 @@ python3 examples/recorder-demo/server.py          # http://localhost:8765/, Ctrl
   A page that captures `fetch` before the recorder runs, or replaces it later, can hide traffic.
 - A recording is stored in the browser's IndexedDB until you delete it from the popup. A session
   that was never stopped (browser closed) is not recoverable in Phase 1.
+
+## AI bridge: daemon, MCP and generated tests
+
+### Daemon (no more ZIP step)
+
+```bash
+CLI="python3 <plugin>/bin/qa-cli"
+$CLI daemon start        # background, 127.0.0.1:47615; prints a pairing code (valid 5 minutes, single use)
+$CLI daemon status       # running or stopped, port, sessions folder, config file mode; never the token
+$CLI daemon token --pair # a new pairing code
+$CLI daemon token        # prints the token (for scripts); --rotate replaces it, so extensions must pair again
+$CLI daemon stop
+```
+
+`start` stores sessions under the project's `.qa/sessions/` (`--sessions-dir` changes it, `--port 0`
+picks a free port). The token lives in `~/.config/qa-squad/daemon.json` (mode 0600; the
+`QA_SQUAD_CONFIG_DIR` environment variable moves the folder), the log in `daemon.log` next to it
+(method, path and status only; never headers, bodies or tokens).
+
+Pair once: open the extension options page (popup, "Daemon settings"), keep the port, paste the code
+and press **Pair**. From then on a finished recording is sent when you stop it, and every saved
+recording gets a **Send** button. When the daemon cannot be used (down, token refused, server error)
+the extension downloads the ZIP and the popup says why. Choose "Export a ZIP only" in the options to
+turn the daemon mode off, or **Forget token** to unpair.
+
+What the daemon refuses (each case has a test in `tests/test_daemon.py`): a request without the
+token (401); a valid token with an `Origin` other than the extension, including `null` (403); a `Host`
+other than `127.0.0.1:<port>` or `localhost:<port>` (403); `..`, encoded separators or backslashes in
+a path (400); a body over the limits (413); a bind to anything but the loopback address; a session that
+fails validation, checksums or mask-check (422, nothing stored); a second upload of the same id with
+different content (409, unless `force`).
+
+### MCP server for agents
+
+The plugin registers `qa-sessions` in `plugins/qa-squad/.mcp.json` (stdio, Python standard library,
+reads `.qa/sessions/` from disk, no daemon needed). Set `QA_SESSIONS_DIR` to read another folder.
+
+| Tool | Result |
+|---|---|
+| `list_sessions` | ids, titles, step counts (paginated) |
+| `get_session` | summary with the failure signals |
+| `get_steps` | steps with locators, assertions, per-step counts (`step` selects one) |
+| `get_network` | requests; filters `status` (`500`, `>=400`, `5xx`), `domain`, `step`; `include_headers`, `include_bodies` are opt-in |
+| `get_console` | lines at or above `level`; filter `step` |
+| `get_frames` | the screenshot list; one image with `step` and `include_data` (pixels cannot be masked) |
+| `create_bug_from_session` | runs `qa-cli session to-bug` (validation and mask-check first) |
+| `generate_test` | code for a framework; `write: true` writes inside the project |
+
+Every list has `offset`, `limit` (default 25, at most 100), `total`, `next_offset` and `truncated`;
+no response is larger than 60000 characters. A session that fails validation or mask-check is
+refused by every tool, and every returned string passes the secret patterns again.
+
+### Generated tests
+
+```bash
+$CLI session gen <id> --framework playwright      # also gherkin, cypress, selenium, robot
+$CLI session gen <id> --framework robot --out tests/e2e/   # a folder or a file; --out - prints
+```
+
+Default location: `tests/qa-recorded/<id>.<ext>`. Locators prefer test id, then role and name, then the
+recorded CSS or XPath. Masked values are read from `QA_<FIELD>` environment variables (the header lists
+them). A step with `value_template: "{{faker.internet.email}}"` becomes the framework's Faker call; the
+header names the library to install in the target project (`@faker-js/faker`, `faker`,
+`robotframework-fakerlibrary`). Only assertions with `confirmed: true` become code.
+
+```bash
+$CLI session triage <id>                     # finding candidates: failing requests, console errors, slow requests
+$CLI session assert <id> --step 5 --type text --expected "Welcome back"   # source ai, confirmed false
+$CLI session confirm <id> --step 5 --index 1                                # you accept it
+```
+
+`/qa-squad:qa-session-audit <id>` chains triage and the specialist agents (API, security, performance,
+resilience, data integrity, accessibility) in session-evidence mode, and `/qa-squad:qa-generate-e2e
+--session <id> --framework <name>` generates and reviews a test.
+
+### Manual test checklist (Phase 2)
+
+1. `daemon start`, then `daemon status`: running, mode `0o600`, no token in the output.
+2. Load the extension, open its options page, pair with the printed code. A second use of the same code
+   must fail.
+3. Record on the demo app (`python3 examples/recorder-demo/server.py`), stop: the popup says the session
+   was sent, and `session list` shows it. Check `session validate <id> --require-checksums` and that the
+   video (when recorded) plays.
+4. `daemon stop`, record again, stop: a ZIP is downloaded and the popup explains the fallback.
+5. Start the daemon, then rotate the token (`daemon token --rotate`): sending fails over to the ZIP
+   until you pair again.
+6. In Claude Code, check `/mcp` lists `qa-sessions`, ask the agent for the failing requests of a
+   session and confirm the answer cites the step.
+7. `session gen <id> --framework playwright`, set the `QA_` variables, run the test against the demo app.
+8. If Chrome asks for local network access for the extension, allow it.

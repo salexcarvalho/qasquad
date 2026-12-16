@@ -12,8 +12,8 @@ AI testing often fails in a predictable way: the agent visits a few screens, fin
 
 Core capabilities:
 
-- 20 specialized QA agents
-- 30 reusable QA skills
+- 21 specialized QA agents
+- 31 reusable QA skills
 - browser-driven testing through Playwright MCP
 - goal-driven browser testing from natural-language goals, with explicit oracles and a fast smoke mode
 - menu/submenu/page/tab/action coverage by profile
@@ -84,8 +84,8 @@ qasquad/
 │   └── qa-squad/
 │       ├── .claude-plugin/
 │       │   └── plugin.json
-│       ├── agents/          # 20 QA agents
-│       ├── skills/          # 30 QA skills
+│       ├── agents/          # 21 QA agents
+│       ├── skills/          # 31 QA skills
 │       ├── hooks/
 │       ├── bin/
 │       │   ├── qa-cli
@@ -182,6 +182,7 @@ Useful commands:
 /qa-squad:qa-test-data-integrity
 /qa-squad:qa-generate-e2e
 /qa-squad:qa-from-recording
+/qa-squad:qa-session-audit
 /qa-squad:qa-gap-analysis
 /qa-squad:qa-coverage-matrix
 /qa-squad:qa-final-report
@@ -349,6 +350,22 @@ report with console, network and step evidence, a test scenario and a Playwright
 extension with `qasquad install-extension` and follow [docs/recorder.md](docs/recorder.md). The
 plan and the format are in [docs/specs/](docs/specs/001-recorder-roadmap/roadmap.md).
 
+### AI bridge (daemon and MCP)
+
+To skip the ZIP step, run the local daemon and pair the extension once:
+
+```text
+python3 "${CLAUDE_PLUGIN_ROOT}/bin/qa-cli" daemon start     # 127.0.0.1 only; prints a pairing code
+```
+
+Paste the code in the extension options page; finished recordings then land in `.qa/sessions/`
+directly (the extension falls back to a ZIP when the daemon is down). The plugin also ships an MCP
+server (`qa-sessions`) that lets agents read a session on demand (`list_sessions`, `get_session`,
+`get_steps`, `get_network`, `get_console`, `get_frames`, `create_bug_from_session`,
+`generate_test`), always masked and paginated. `qa-cli session gen <id> --framework
+playwright|gherkin|cypress|selenium|robot` writes a test, and `/qa-squad:qa-session-audit` runs the
+specialist agents over a recording. Details: [docs/recorder.md](docs/recorder.md).
+
 ## Project-local QA state
 
 Agents and skills come from the plugin, while test results stay in the application being audited:
@@ -392,6 +409,7 @@ The plugin includes:
 - `qa-error-resilience-tester`
 - `qa-performance-auditor`
 - `qa-e2e-generator`
+- `qa-session-analyst`
 - `qa-coverage-auditor`
 - `qa-report-writer`
 

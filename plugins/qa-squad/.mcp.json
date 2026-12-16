@@ -3,6 +3,10 @@
     "playwright": {
       "command": "npx",
       "args": ["-y", "@playwright/mcp@0.0.85", "--caps=devtools"]
+    },
+    "qa-sessions": {
+      "command": "python3",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/bin/qa_mcp.py"]
     }
   }
 }

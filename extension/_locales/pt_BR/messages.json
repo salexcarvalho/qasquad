@@ -129,5 +129,94 @@
   },
   "warnInject": {
     "message": "Não foi possível preparar a página atual: recarregue-a para a gravação começar do início."
+  },
+  "btnOptions": {
+    "message": "Configurações do daemon"
+  },
+  "btnSend": {
+    "message": "Enviar"
+  },
+  "msgSent": {
+    "message": "Sessão $ID$ enviada ao daemon.",
+    "placeholders": {
+      "ID": {
+        "content": "$1"
+      }
+    }
+  },
+  "msgFallbackZip": {
+    "message": "Não foi possível usar o daemon ($REASON$); o ZIP foi baixado no lugar.",
+    "placeholders": {
+      "REASON": {
+        "content": "$1"
+      }
+    }
+  },
+  "errSend": {
+    "message": "Não foi possível enviar a sessão: $ERROR$",
+    "placeholders": {
+      "ERROR": {
+        "content": "$1"
+      }
+    }
+  },
+  "optionsTitle": {
+    "message": "qa-squad recorder: daemon"
+  },
+  "optionsIntro": {
+    "message": "Envie as gravações finalizadas ao daemon local do qa-squad em vez de exportar um ZIP. Inicie-o com \"qa-cli daemon start\" e cole o código de pareamento exibido."
+  },
+  "labelMode": {
+    "message": "Quando uma gravação é salva"
+  },
+  "modeDaemon": {
+    "message": "Enviar ao daemon (usa um ZIP se ele estiver parado)"
+  },
+  "modeZip": {
+    "message": "Exportar apenas um ZIP"
+  },
+  "labelPort": {
+    "message": "Porta do daemon"
+  },
+  "labelPairCode": {
+    "message": "Código de pareamento"
+  },
+  "btnPair": {
+    "message": "Parear"
+  },
+  "btnTestDaemon": {
+    "message": "Testar conexão"
+  },
+  "btnForget": {
+    "message": "Esquecer token"
+  },
+  "statePaired": {
+    "message": "Pareado com o daemon."
+  },
+  "stateNotPaired": {
+    "message": "Não pareado."
+  },
+  "errPort": {
+    "message": "Informe uma porta entre 1 e 65535."
+  },
+  "errPair": {
+    "message": "Falha no pareamento: $ERROR$",
+    "placeholders": {
+      "ERROR": {
+        "content": "$1"
+      }
+    }
+  },
+  "msgPaired": {
+    "message": "Pareado. As gravações finalizadas serão enviadas ao daemon."
+  },
+  "msgDaemonUp": {
+    "message": "O daemon respondeu."
+  },
+  "msgDaemonDown": {
+    "message": "O daemon não responde. \"qa-cli daemon start\" está rodando nesta porta?"
+  },
+  "msgForgotten": {
+    "message": "O token foi removido; as gravações serão exportadas como ZIP."
   }
 }
