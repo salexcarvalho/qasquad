@@ -77,6 +77,21 @@ assertion, forbidden states included as negative assertions. Read credentials fr
 environment, never from the goal file. Run the test once and report the path and the
 result; do not mark anything as graduated yourself.
 
+Recorded sessions: when the task names a session (`.qa/sessions/<id>/`) and a framework
+(`playwright`, `gherkin`, `cypress`, `selenium` or `robot`), start from the deterministic generator:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/bin/qa-cli" session gen "<id>" --framework <framework>
+```
+
+It writes the test into the project (default `tests/qa-recorded/`) and refuses invalid or leaking
+sessions. Then review the output like any generated test: keep locators by test id, role and name,
+replace brittle CSS, move shared data into fixtures, and set the environment variables the header lists
+for masked values (never read a credential from the session). Faker placeholders (`value_template`) need
+the library that the header names in the target project, not in qa-squad. Unconfirmed assertions stay
+comments until a human accepts them with `qa-cli session confirm`. Run the test once when the
+environment allows it and report the result; a test that was not run is not protection.
+
 Cover authentication, critical navigation, essential CRUD, workflows, roles and permissions,
 and the critical and high severity regressions where appropriate.
 

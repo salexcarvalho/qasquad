@@ -29,6 +29,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import qa_scope  # noqa: E402  (sibling module: story parsing, scope resolution, settings)
 import qa_session  # noqa: E402  (sibling module: recorded sessions)
+import qa_daemon  # noqa: E402  (sibling module: local session daemon)
+import qa_codegen  # noqa: E402  (sibling module: test generators)
 from qa_redact import sanitize_text  # noqa: E402  (shared secret patterns)
 
 ROOT = Path(os.environ.get("CLAUDE_PROJECT_DIR", Path.cwd())).resolve()
@@ -2253,6 +2255,146 @@ def session_to_bug(args) -> int:
     return 0
 
 
+# ------------------------------------------------------------------------------ session generators
+def session_gen(args) -> int:
+    root = _session_root(args.session)
+    if qa_session.validate_session(root):
+        print("session gen refused: the session is invalid (run 'session validate').", file=sys.stderr)
+        return 2
+    leaks = qa_session.scan_masking(root)
+    if leaks:
+        print(f"session gen refused: mask-check found {len(leaks)} unmasked value(s) "
+              f"(run 'session mask-check {root.name}').", file=sys.stderr)
+        return 2
+    session = qa_session.load_session(root)
+    try:
+        result = qa_codegen.generate(session, args.framework)
+    except qa_codegen.CodegenError as exc:
+        print(f"session gen failed: {exc}", file=sys.stderr)
+        return 2
+    if args.out == "-":
+        sys.stdout.write(result["code"])
+        return 0
+    target = Path(args.out) if args.out else ROOT / "tests" / "qa-recorded" / result["filename"]
+    if target.is_dir():
+        target = target / result["filename"]
+    if target.exists() and not args.force:
+        print(f"session gen refused: {target} exists (use --force to overwrite)", file=sys.stderr)
+        return 2
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(result["code"], encoding="utf-8")
+    print(target)
+    for note in result["notes"]:
+        print(f"note: {note}", file=sys.stderr)
+    return 0
+
+
+def session_triage(args) -> int:
+    session = _loaded_session(args.session)
+    leaks = qa_session.scan_masking(session["root"])
+    if leaks:
+        print(f"session triage refused: mask-check found {len(leaks)} unmasked value(s).", file=sys.stderr)
+        return 2
+    candidates = [{k: sanitize_text(v)[0] if isinstance(v, str) else v for k, v in c.items()}
+                  for c in qa_session.triage(session)]
+    if args.json:
+        print(json.dumps({"candidates": candidates, "total": len(candidates)}, indent=2, ensure_ascii=False))
+    else:
+        rows = [{"step": c["step"], "severity": c["severity"], "category": c["category"], "title": c["title"]}
+                for c in candidates]
+        print(qa_session.format_table(rows, ["step", "severity", "category", "title"]) if rows
+              else "No failing request, console error or slow request in this session.")
+    return 0
+
+
+def session_assert(args) -> int:
+    root = _session_root(args.session)
+    try:
+        expected = int(args.expected) if args.type == "network_status" else args.expected
+        added = qa_session.add_assertion(root, args.step, args.type, expected, args.source, args.selector)
+    except (qa_session.SessionError, ValueError) as exc:
+        print(f"session assert failed: {exc}", file=sys.stderr)
+        return 2
+    print(f"added: step {args.step} {added['type']} (source {added['source']}, confirmed {added['confirmed']})")
+    return 0
+
+
+def session_confirm(args) -> int:
+    root = _session_root(args.session)
+    try:
+        qa_session.confirm_assertion(root, args.step, args.index)
+    except qa_session.SessionError as exc:
+        print(f"session confirm failed: {exc}", file=sys.stderr)
+        return 2
+    print(f"confirmed: step {args.step} assertion {args.index}")
+    return 0
+
+
+# ------------------------------------------------------------------------------ daemon
+def daemon_start(args) -> int:
+    if args.host not in qa_daemon.LOCAL_HOST_NAMES:
+        print(f"daemon start refused: the daemon only binds {qa_daemon.LOOPBACK_HOST}", file=sys.stderr)
+        return 2
+    if not qa_daemon.EXTENSION_ID_RE.match(args.extension_id):
+        print("daemon start refused: --extension-id must be 32 letters a-p", file=sys.stderr)
+        return 2
+    sessions_dir = Path(args.sessions_dir) if args.sessions_dir else SESSIONS
+    if args.foreground:
+        return qa_daemon.run_foreground(sessions_dir.resolve(), args.port, args.extension_id)
+    if qa_daemon.daemon_running():
+        print("daemon already running")
+    elif not qa_daemon.start_background(Path(__file__).resolve(), sessions_dir.resolve(), args.port,
+                                        args.extension_id):
+        print("daemon start failed: it did not answer in time (see the daemon.log next to daemon.json)",
+              file=sys.stderr)
+        return 2
+    _print_status(qa_daemon.status_info())
+    print(f"pairing code (valid {qa_daemon.PAIR_TTL_SECONDS // 60} minutes, single use): "
+          f"{qa_daemon.create_pairing_code()}")
+    return 0
+
+
+def _print_status(info: dict) -> None:
+    print(f"daemon: {'running' if info['running'] else 'stopped'}")
+    if info["port"]:
+        print(f"address: http://{qa_daemon.LOOPBACK_HOST}:{info['port']}")
+    print(f"sessions: {info['sessions_dir'] or '-'}")
+    print(f"config: {info['config_file']} (mode {info['config_mode'] or '-'}, "
+          f"key {'set' if info['key_set'] else 'not created'})")
+
+
+def daemon_stop(_args) -> int:
+    if not qa_daemon.daemon_running():
+        print("daemon is not running")
+        return 0
+    if qa_daemon.request_stop():
+        print("daemon stopped")
+        return 0
+    print("daemon did not stop; check 'qa-cli daemon status'", file=sys.stderr)
+    return 2
+
+
+def daemon_status(args) -> int:
+    info = qa_daemon.status_info()
+    if args.json:
+        print(json.dumps(info, indent=2))
+    else:
+        _print_status(info)
+    return 0 if info["running"] else 1
+
+
+def daemon_key(args) -> int:
+    """Never prints the signing key: the extension gets it through the pairing exchange."""
+    qa_daemon.ensure_key(rotate=args.rotate)
+    if args.rotate:
+        print("key rotated; the extension must pair again", file=sys.stderr)
+    if args.pair or args.rotate:
+        print(qa_daemon.create_pairing_code())
+    else:
+        print("the key is stored privately and never printed; use --pair to get a pairing code")
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Claude Code QA coverage state CLI")
     sp = p.add_subparsers(dest="cmd", required=True)
@@ -2473,6 +2615,56 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--hypothesis")
     s.add_argument("--id")
     s.set_defaults(fn=session_to_bug)
+
+    s = ss.add_parser("gen", help="generate a test from a session (playwright, gherkin, cypress, selenium, robot)")
+    s.add_argument("session")
+    s.add_argument("--framework", required=True, choices=qa_codegen.FRAMEWORKS)
+    s.add_argument("--out", help="file or folder to write (default tests/qa-recorded/); '-' prints to stdout")
+    s.add_argument("--force", action="store_true", help="overwrite an existing file")
+    s.set_defaults(fn=session_gen)
+
+    s = ss.add_parser("triage", help="list finding candidates (failing requests, console errors, slow requests)")
+    s.add_argument("session")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=session_triage)
+
+    s = ss.add_parser("assert", help="attach an assertion to a step (ai assertions start unconfirmed)")
+    s.add_argument("session")
+    s.add_argument("--step", type=int, required=True)
+    s.add_argument("--type", required=True, choices=qa_session.ASSERTION_TYPES)
+    s.add_argument("--expected", required=True)
+    s.add_argument("--source", default="ai", choices=qa_session.ASSERTION_SOURCES)
+    s.add_argument("--selector")
+    s.set_defaults(fn=session_assert)
+
+    s = ss.add_parser("confirm", help="accept an assertion: it becomes source user, confirmed true")
+    s.add_argument("session")
+    s.add_argument("--step", type=int, required=True)
+    s.add_argument("--index", type=int, default=0, help="position in the step's assertions (default 0)")
+    s.set_defaults(fn=session_confirm)
+
+    q = sp.add_parser("daemon", help="local daemon that receives sessions from the browser extension")
+    ds = q.add_subparsers(dest="daemon_cmd", required=True)
+
+    s = ds.add_parser("start", help="start the daemon (127.0.0.1 only) and print a pairing code")
+    s.add_argument("--port", type=int, default=qa_daemon.DEFAULT_PORT, help="0 picks a free port")
+    s.add_argument("--host", default=qa_daemon.LOOPBACK_HOST, help="only 127.0.0.1 and localhost are accepted")
+    s.add_argument("--sessions-dir", help="where uploaded sessions are stored (default .qa/sessions)")
+    s.add_argument("--extension-id", default=qa_daemon.EXTENSION_ID, help="Origin allowed to upload")
+    s.add_argument("--foreground", action="store_true", help="run in this process (used by start itself)")
+    s.set_defaults(fn=daemon_start)
+
+    s = ds.add_parser("stop", help="stop the running daemon")
+    s.set_defaults(fn=daemon_stop)
+
+    s = ds.add_parser("status", help="show whether the daemon runs (never prints the key)")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=daemon_status)
+
+    s = ds.add_parser("key", help="create a pairing code or rotate the signing key (the key is never printed)")
+    s.add_argument("--rotate", action="store_true", help="replace the key (the extension must pair again)")
+    s.add_argument("--pair", action="store_true", help="print a new single-use pairing code")
+    s.set_defaults(fn=daemon_key)
     return p
 
 

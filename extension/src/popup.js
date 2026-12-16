@@ -7,7 +7,7 @@
   "use strict";
 
   const libs = globalThis.__qaSquadLibs;
-  const { allowlist: allowlistLib, session: sessionLib, zip: zipLib, store } = libs;
+  const { allowlist: allowlistLib, session: sessionLib, zip: zipLib, store, bridge: bridgeLib } = libs;
 
   const STATE_KEY = "qa.recording";
   const POLL_MS = 1000;
@@ -23,8 +23,9 @@
     });
   }
 
-  function showMessage(key, subs) {
+  function showMessage(key, subs, kind) {
     $("message").textContent = key ? t(key, subs) : "";
+    $("message").className = kind === "ok" ? "ok" : "";
   }
 
   function workerCall(message) {
@@ -95,6 +96,8 @@
     const answer = await workerCall({ type: "stop" });
     if (!answer.ok) showMessage("errStop", [String(answer.error)]);
     await refresh();
+    const settings = await bridgeLib.loadSettings(chrome.storage.local);
+    if (answer.ok && bridgeLib.daemonEnabled(settings)) await onSend(answer.id);
   }
 
   async function onAssert(type) {
@@ -144,18 +147,50 @@
     setTimeout(() => URL.revokeObjectURL(url), BLOB_URL_TTL_MS);
   }
 
+  function errorText(error) {
+    return String(error && error.message ? error.message : error);
+  }
+
+  /** Build the session; a session that still holds an unmasked value is never exported (fail closed). */
+  async function builtOrRefuse(id) {
+    const built = await buildExport(id);
+    if (!built.leaks.length) return built;
+    showMessage("errLeak", [built.leaks.map((l) => l.file + ": " + l.rule).join(", ")]);
+    return null;
+  }
+
+  function downloadZip(id, built) {
+    download("qa-session-" + id + ".zip", zipLib.createZip(sessionLib.zipEntries(id, built.files)));
+  }
+
   async function onExport(id) {
     showMessage("");
     try {
-      const built = await buildExport(id);
-      if (built.leaks.length) {
-        // Fail closed: a session that still holds an unmasked value is never exported.
-        showMessage("errLeak", [built.leaks.map((l) => l.file + ": " + l.rule).join(", ")]);
-        return;
-      }
-      download("qa-session-" + id + ".zip", zipLib.createZip(sessionLib.zipEntries(id, built.files)));
+      const built = await builtOrRefuse(id);
+      if (built) downloadZip(id, built);
     } catch (error) {
-      showMessage("errExport", [String(error && error.message ? error.message : error)]);
+      showMessage("errExport", [errorText(error)]);
+    }
+  }
+
+  /** Send to the daemon; when it is down (refuses the key, or does not prove it is the daemon) fall back to the ZIP download. */
+  async function onSend(id) {
+    showMessage("");
+    try {
+      const built = await builtOrRefuse(id);
+      if (!built) return;
+      const settings = await bridgeLib.loadSettings(chrome.storage.local);
+      try {
+        const client = bridgeLib.createClient({ port: settings.port, key: settings.key });
+        const result = await client.sendSession(id, built.files);
+        showMessage("msgSent", [result.id], "ok");
+      } catch (error) {
+        if (!bridgeLib.shouldFallback(error)) throw error;
+        downloadZip(id, built);
+        showMessage("msgFallbackZip", [errorText(error)]);
+      }
+    } catch (error) {
+      showMessage("errSend", [errorText(error)]);
     }
   }
 
@@ -164,7 +199,7 @@
     await renderSaved();
   }
 
-  function savedRow(meta) {
+  function savedRow(meta, daemonOn) {
     const item = document.createElement("li");
     const label = document.createElement("span");
     label.className = "label";
@@ -178,13 +213,22 @@
     deleteButton.type = "button";
     deleteButton.textContent = t("btnDelete");
     deleteButton.addEventListener("click", () => onDelete(meta.id));
-    item.append(label, exportButton, deleteButton);
+    item.append(label);
+    if (daemonOn) {
+      const sendButton = document.createElement("button");
+      sendButton.type = "button";
+      sendButton.textContent = t("btnSend");
+      sendButton.addEventListener("click", () => onSend(meta.id));
+      item.append(sendButton);
+    }
+    item.append(exportButton, deleteButton);
     return item;
   }
 
   async function renderSaved() {
     const rows = (await store.list("sessions")).sort((a, b) => b.startedMs - a.startedMs).slice(0, MAX_SAVED);
-    $("sessions").replaceChildren(...rows.map(savedRow));
+    const daemonOn = bridgeLib.daemonEnabled(await bridgeLib.loadSettings(chrome.storage.local));
+    $("sessions").replaceChildren(...rows.map((row) => savedRow(row, daemonOn)));
     if (!rows.length) {
       const empty = document.createElement("li");
       empty.textContent = t("savedEmpty");
@@ -204,6 +248,7 @@
   }
 
   applyI18n();
+  $("open-options").addEventListener("click", () => chrome.runtime.openOptionsPage());
   $("start").addEventListener("click", onStart);
   $("stop").addEventListener("click", onStop);
   $("assert-url").addEventListener("click", () => onAssert("assert-url"));

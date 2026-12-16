@@ -22,7 +22,8 @@ each one owns a single clearly defined responsibility.
 | `qa-api-tester` | API contracts, authorization, validation | OpenAPI, routes, traffic | `api` |
 | `qa-error-resilience-tester` | Degradation and recovery | critical flows | `resilience` |
 | `qa-performance-auditor` | Perceptible and technical bottlenecks | running app, traces | `performance` |
-| `qa-e2e-generator` | Regression tests for critical flows | workflows, findings | test files |
+| `qa-e2e-generator` | Regression tests for critical flows, goals and recorded sessions | workflows, findings, sessions | test files |
+| `qa-session-analyst` | Triage of a recorded session (steps, console, HAR) for the specialists | `.qa/sessions/` | findings, assertion proposals |
 | `qa-coverage-auditor` | Independent review, prevents false 100% | whole `.qa/` ledger | gap list |
 | `qa-report-writer` | Final traceable report | whole `.qa/` ledger | `.qa/reports/` |
 

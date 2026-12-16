@@ -43,6 +43,7 @@ accessibility and error handling.
 /qa-squad:qa-test-goal
 /qa-squad:qa-generate-e2e
 /qa-squad:qa-from-recording
+/qa-squad:qa-session-audit
 /qa-squad:qa-gap-analysis
 /qa-squad:qa-coverage-matrix
 /qa-squad:qa-final-report
@@ -60,6 +61,11 @@ flags `--story`, `--feature`, `--spec`, `--epic`, `--scope` and the opt-out `--n
 by the browser extension instead of a live browser. The underlying CLI commands are
 `qa-cli session import|validate|list|show|steps|mask-check|to-bug`, and `qa-cli init --mode
 session` opens a run that the Stop hook never gates on coverage. See [recorder.md](recorder.md).
+
+`/qa-squad:qa-session-audit <session id | zip | folder>` runs the specialist agents over the recording
+(API, security, performance, resilience, data integrity, accessibility) without a browser. The daemon
+(`qa-cli daemon ...`), the `qa-sessions` MCP server and `qa-cli session gen|triage|assert|confirm`
+are described in [recorder.md](recorder.md).
 
 ## Goal-driven testing and fast mode
 

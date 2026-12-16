@@ -1,0 +1,10 @@
+body { max-width: 520px; margin: 24px; font: 14px system-ui, sans-serif; color: #1b1b1b; }
+h1 { font-size: 18px; }
+.field { display: block; margin-bottom: 12px; }
+.field span { display: block; margin-bottom: 3px; color: #444; }
+.field input, .field select { width: 100%; box-sizing: border-box; padding: 5px 7px; }
+button { padding: 6px 12px; margin: 2px 6px 2px 0; cursor: pointer; }
+button.primary { background: #1565c0; color: #fff; border: 0; border-radius: 4px; }
+#state { font-weight: 600; }
+#message { color: #b71c1c; min-height: 1em; }
+#message.ok { color: #1b5e20; }

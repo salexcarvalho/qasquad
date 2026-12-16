@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>qa-squad recorder options</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <h1 data-i18n="optionsTitle">qa-squad recorder: daemon</h1>
+    <p data-i18n="optionsIntro">Send finished recordings to the local qa-squad daemon instead of exporting a ZIP. Start it with "qa-cli daemon start" and paste the pairing code it prints.</p>
+
+    <label class="field">
+      <span data-i18n="labelMode">When a recording is saved</span>
+      <select id="mode">
+        <option value="daemon" data-i18n="modeDaemon">Send to the daemon (falls back to a ZIP when it is down)</option>
+        <option value="zip" data-i18n="modeZip">Export a ZIP only</option>
+      </select>
+    </label>
+    <label class="field">
+      <span data-i18n="labelPort">Daemon port</span>
+      <input id="port" type="number" min="1" max="65535" />
+    </label>
+    <label class="field">
+      <span data-i18n="labelPairCode">Pairing code</span>
+      <input id="code" type="text" maxlength="12" autocomplete="off" spellcheck="false" placeholder="ABCD-EFGH" />
+    </label>
+    <div class="row">
+      <button id="pair" type="button" class="primary" data-i18n="btnPair">Pair</button>
+      <button id="test" type="button" data-i18n="btnTestDaemon">Test connection</button>
+      <button id="forget" type="button" data-i18n="btnForget">Forget key</button>
+    </div>
+    <p id="state"></p>
+    <p id="message" role="alert"></p>
+
+    <script src="lib/bridge.js"></script>
+    <script src="options.js"></script>
+  </body>
+</html>

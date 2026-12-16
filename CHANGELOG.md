@@ -5,6 +5,42 @@ All notable changes to this project will be documented here.
 ## [Unreleased]
 
 ### Added
+- Recorder AI bridge (roadmap Phase 2; the 0.9.0 version bump is not part of this change):
+  - `qa-cli daemon start|stop|status|key` (new `qa_daemon.py`, Python standard library): a local
+    HTTP daemon bound to 127.0.0.1 only, with a random 256-bit signing key in
+    `~/.config/qa-squad/daemon.json` (mode 0600, `QA_SQUAD_CONFIG_DIR` overrides the folder),
+    `Host` and `Origin` checks, restricted CORS, hard size limits, confined paths, no symlinks,
+    chunked video upload and a short single-use pairing code (`daemon start`, `daemon key --pair`).
+    `daemon key --rotate` replaces the key without a restart; the key is never printed.
+  - Signed requests (ADR 0008, amends ADR 0002): no credential crosses the wire. Every request
+    carries `X-QA-Timestamp` (+/- 120 s), a single-use `X-QA-Nonce`, `X-QA-Content-SHA256` and an
+    HMAC-SHA256 `X-QA-Signature` over method, path and query, timestamp, nonce and body digest,
+    checked with `hmac.compare_digest`; every reply carries `X-QA-Response-Signature`. The extension
+    verifies a signed `GET /v1/health` before it sends any session data and, if the process on the
+    port cannot sign (port squatting), sends nothing and exports the ZIP with a warning. Pairing
+    sends only proofs of the code (never the code) and the daemon proves it knows the code before
+    the extension accepts the key; the code grows to 12 characters.
+  - Extension: a "send to daemon" mode with an options page (pairing, port, mode) and automatic
+    fallback to the ZIP download when the daemon is down; the manifest gains only `options_ui`.
+  - MCP server `qa-sessions` (`plugins/qa-squad/bin/qa_mcp.py`, registered in
+    `plugins/qa-squad/.mcp.json`): `list_sessions`, `get_session`, `get_steps`, `get_network`
+    (filters: status, domain, step), `get_console` (level), `get_frames`,
+    `create_bug_from_session` and `generate_test`, paginated, size-capped, masked, and refusing any
+    session that fails validation or mask-check.
+  - Test generators (`qa_codegen.py`, `qa-cli session gen <id> --framework
+    playwright|gherkin|cypress|selenium|robot`) with Faker placeholders (`value_template`), masked
+    values read from environment variables and only confirmed assertions emitted as code.
+  - MCP `generate_test` with `write: true` never writes through a symbolic link or outside the
+    project: the directory is resolved and must stay inside it, the file name must be plain, the file
+    is opened with `O_NOFOLLOW` (`O_EXCL` without `overwrite`) and a file with several hard links is
+    never truncated.
+  - `qa-cli session triage|assert|confirm`: deterministic finding candidates and AI assertion
+    proposals (`source: ai`, `confirmed: false` until a human accepts them).
+  - Agent `qa-session-analyst` and skill `/qa-squad:qa-session-audit`; a "Session-evidence mode"
+    section in the API, security, performance, resilience, data integrity and accessibility agents;
+    `qa-generate-e2e` and `qa-e2e-generator` accept a session and a framework.
+  - Spec `docs/specs/004-recorder-ai-bridge/`; tests `tests/test_daemon.py`, `tests/test_mcp.py`,
+    `tests/test_codegen.py` and `extension/tests/bridge.test.js`.
 - Session recorder MVP (roadmap Phase 1): the `qa-squad-recorder` Chrome MV3 extension under
   `extension/` (plain JavaScript, no build step, no network access). It records clicks, committed
   value changes, relevant keys, submits and navigation (including SPA routes and iframes) with

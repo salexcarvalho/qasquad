@@ -129,5 +129,100 @@
   },
   "warnInject": {
     "message": "The current page could not be prepared: reload it so recording starts from the beginning."
+  },
+  "btnOptions": {
+    "message": "Daemon settings"
+  },
+  "btnSend": {
+    "message": "Send"
+  },
+  "msgSent": {
+    "message": "Sent session $ID$ to the daemon.",
+    "placeholders": {
+      "ID": {
+        "content": "$1"
+      }
+    }
+  },
+  "msgFallbackZip": {
+    "message": "The daemon could not be used ($REASON$); the ZIP was downloaded instead.",
+    "placeholders": {
+      "REASON": {
+        "content": "$1"
+      }
+    }
+  },
+  "errSend": {
+    "message": "Could not send the session: $ERROR$",
+    "placeholders": {
+      "ERROR": {
+        "content": "$1"
+      }
+    }
+  },
+  "optionsTitle": {
+    "message": "qa-squad recorder: daemon"
+  },
+  "optionsIntro": {
+    "message": "Send finished recordings to the local qa-squad daemon instead of exporting a ZIP. Start it with \"qa-cli daemon start\" and paste the pairing code it prints."
+  },
+  "labelMode": {
+    "message": "When a recording is saved"
+  },
+  "modeDaemon": {
+    "message": "Send to the daemon (falls back to a ZIP when it is down)"
+  },
+  "modeZip": {
+    "message": "Export a ZIP only"
+  },
+  "labelPort": {
+    "message": "Daemon port"
+  },
+  "labelPairCode": {
+    "message": "Pairing code"
+  },
+  "btnPair": {
+    "message": "Pair"
+  },
+  "btnTestDaemon": {
+    "message": "Test connection"
+  },
+  "btnForget": {
+    "message": "Forget key"
+  },
+  "statePaired": {
+    "message": "Paired with the daemon."
+  },
+  "stateNotPaired": {
+    "message": "Not paired."
+  },
+  "errPort": {
+    "message": "Enter a port between 1 and 65535."
+  },
+  "errPair": {
+    "message": "Pairing failed: $ERROR$",
+    "placeholders": {
+      "ERROR": {
+        "content": "$1"
+      }
+    }
+  },
+  "msgPaired": {
+    "message": "Paired. Finished recordings will be sent to the daemon."
+  },
+  "msgDaemonUp": {
+    "message": "A daemon answers, but this extension is not paired, so it cannot be verified."
+  },
+  "msgDaemonDown": {
+    "message": "The daemon does not answer. Is \"qa-cli daemon start\" running on this port?"
+  },
+  "msgForgotten": {
+    "message": "The key was removed; recordings will be exported as ZIP files."
+  },
+  "msgDaemonVerified": {
+    "message": "The daemon answers and proved it holds the pairing key."
+  },
+  "msgDaemonUntrusted": {
+    "message": "A process answers on this port but could not prove it is your daemon. Nothing was sent. Stop the other program or choose another port."
   }
 }

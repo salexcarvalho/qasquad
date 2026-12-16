@@ -123,11 +123,14 @@ format `qa-squad/session/1` (`meta.json`, `steps.json`, `network.har`, `console.
 second, independent secret scan and gates `session to-bug`, which writes the existing
 `docs/qa/bugs/` model. The `qa-from-recording` skill chains those steps and dispatches
 `qa-e2e-generator`. Sessions are evidence inputs: they do not count towards the coverage ledger,
-which is why `init --mode session` exists. The daemon, the MCP server and the other phases are
-still planned. Usage: [recorder.md](recorder.md). The roadmap, the session format, the extension
+which is why `init --mode session` exists. Phase 2 adds the AI bridge: a loopback daemon
+(`qa_daemon.py`) that receives sessions from the extension, an MCP stdio server (`qa_mcp.py`) that
+serves them to agents masked and paginated, and deterministic test generators (`qa_codegen.py`). The
+other phases are still planned. Usage: [recorder.md](recorder.md). The roadmap, the session format, the extension
 spec and the decision records live in:
 
 - [docs/specs/001-recorder-roadmap/roadmap.md](specs/001-recorder-roadmap/roadmap.md)
 - [docs/specs/002-session-format/spec.md](specs/002-session-format/spec.md)
 - [docs/specs/003-recorder-extension/spec.md](specs/003-recorder-extension/spec.md)
+- [docs/specs/004-recorder-ai-bridge/spec.md](specs/004-recorder-ai-bridge/spec.md)
 - [docs/adr/](adr/README.md)
