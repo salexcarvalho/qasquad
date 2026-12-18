@@ -19,7 +19,7 @@ Inside Claude Code:
 /qa-squad:qa-full-audit
 ```
 
-Requires Claude Code, Python 3.9+ and Node.js (for the bundled Playwright MCP server).
+Requires Claude Code, Python 3.11+ and Node.js (for the bundled Playwright MCP server).
 See a real sample of the generated output in
 [examples/artifact-report](examples/artifact-report/): evidence and failure reports for two demo user stories.
 
@@ -452,7 +452,7 @@ covered.
 ## Requirements
 
 - Claude Code with plugin support
-- Python 3.9 or newer
+- Python 3.11 or newer
 - Node.js / `npx` for the bundled Playwright MCP server
 - a browser environment supported by Playwright MCP
 
