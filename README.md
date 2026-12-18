@@ -1,6 +1,27 @@
 # QA Squad for Claude Code
 
+[![validate](https://github.com/salexcarvalho/qasquad/actions/workflows/validate.yml/badge.svg)](https://github.com/salexcarvalho/qasquad/actions/workflows/validate.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Version 0.7.0](https://img.shields.io/badge/version-0.7.0-informational.svg)](CHANGELOG.md)
+[![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-8A63D2.svg)](https://docs.claude.com/en/docs/claude-code/plugins)
+
 **Generic autonomous multi-agent QA for Claude Code with deterministic coverage enforcement.**
+
+> Not affiliated with Anthropic or Microsoft. Claude Code is a product of Anthropic; Playwright is a project of Microsoft.
+
+## Quickstart
+
+Inside Claude Code:
+
+```text
+/plugin marketplace add salexcarvalho/qasquad
+/plugin install qa-squad@salexcarvalho-claude-plugins
+/qa-squad:qa-full-audit
+```
+
+Requires Claude Code, Python 3.9+ and Node.js (for the bundled Playwright MCP server).
+See a real sample of the generated output in
+[examples/artifact-report](examples/artifact-report/): evidence and failure reports for two demo user stories.
 
 QA Squad discovers the real test surface of an application, maps roles and navigation, executes specialized QA passes, stores evidence and findings, tracks persistent coverage, and prevents an active audit from being declared complete while required coverage is below the configured threshold.
 
@@ -102,17 +123,7 @@ Claude Code requires plugin `agents/` and `skills/` to live at the plugin root, 
 
 ## Install
 
-With npm (requires Node 18+ and the Claude Code CLI):
-
-```bash
-npx @salexcarvalho/qasquad install            # user scope (default)
-npx @salexcarvalho/qasquad install --scope project
-npx @salexcarvalho/qasquad uninstall
-```
-
-## Install from GitHub marketplace
-
-Or install directly from GitHub inside Claude Code:
+Install directly from GitHub inside Claude Code:
 
 ```text
 /plugin marketplace add salexcarvalho/qasquad
@@ -120,6 +131,10 @@ Or install directly from GitHub inside Claude Code:
 ```
 
 Plugin installs default to user scope, so QA Squad can be available across projects.
+
+> **npm installer (coming soon).** An `npx @salexcarvalho/qasquad install` wrapper lives in
+> this repository (`bin/qasquad.js`) but the package is not published to npm yet. Until it is,
+> use the marketplace flow above.
 
 ## Local development
 

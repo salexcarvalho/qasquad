@@ -22,7 +22,7 @@
     {
       "kind": "evidence",
       "mode": "artifact",
-      "file_path": "/home/salexcarvalho/Pessoal/claude-code-qa-squad-github/examples/artifact-report/artifacts/qa-evidence-US-DEMO-02.html",
+      "file_path": "../artifacts/qa-evidence-US-DEMO-02.html",
       "title": "QA Evidence US-DEMO-02",
       "bytes": 16359,
       "level": 0,
