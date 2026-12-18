@@ -3,6 +3,7 @@
 [![validate](https://github.com/salexcarvalho/qasquad/actions/workflows/validate.yml/badge.svg)](https://github.com/salexcarvalho/qasquad/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Version 0.7.0](https://img.shields.io/badge/version-0.7.0-informational.svg)](CHANGELOG.md)
+[![npm](https://img.shields.io/npm/v/@salexcarvalho/qasquad.svg)](https://www.npmjs.com/package/@salexcarvalho/qasquad)
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-8A63D2.svg)](https://docs.claude.com/en/docs/claude-code/plugins)
 
 **Generic autonomous multi-agent QA for Claude Code with deterministic coverage enforcement.**
@@ -132,9 +133,12 @@ Install directly from GitHub inside Claude Code:
 
 Plugin installs default to user scope, so QA Squad can be available across projects.
 
-> **npm installer (coming soon).** An `npx @salexcarvalho/qasquad install` wrapper lives in
-> this repository (`bin/qasquad.js`) but the package is not published to npm yet. Until it is,
-> use the marketplace flow above.
+Or install with the npm wrapper (no global install needed):
+
+```bash
+npx @salexcarvalho/qasquad install            # user scope (default)
+npx @salexcarvalho/qasquad install --scope project
+```
 
 ## Local development
 
