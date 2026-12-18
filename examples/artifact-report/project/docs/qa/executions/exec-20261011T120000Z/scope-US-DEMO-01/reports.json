@@ -22,7 +22,7 @@
     {
       "kind": "evidence",
       "mode": "artifact",
-      "file_path": "/home/salexcarvalho/Pessoal/claude-code-qa-squad-github/examples/artifact-report/artifacts/qa-evidence-US-DEMO-01.html",
+      "file_path": "../artifacts/qa-evidence-US-DEMO-01.html",
       "title": "QA Evidence US-DEMO-01",
       "bytes": 32302,
       "level": 0,
@@ -34,7 +34,7 @@
     {
       "kind": "failures",
       "mode": "artifact",
-      "file_path": "/home/salexcarvalho/Pessoal/claude-code-qa-squad-github/examples/artifact-report/artifacts/qa-failures-US-DEMO-01.html",
+      "file_path": "../artifacts/qa-failures-US-DEMO-01.html",
       "title": "QA Failures US-DEMO-01",
       "bytes": 22184,
       "level": 0,
